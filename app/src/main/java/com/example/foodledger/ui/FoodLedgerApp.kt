@@ -55,7 +55,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val todayStart = remember { startOfToday() }
-    val todayEntries = state.entries.filter { it.createdAt >= todayStart }
+    val activeEntries = state.entries.filter { it.deletedAt == 0L }
+    val todayEntries = activeEntries.filter { it.createdAt >= todayStart }
     val todayTotal = todayEntries.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
 
     ModalNavigationDrawer(
@@ -71,6 +72,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                     onAddCategory = vm::addCategory,
                     onDeletePrimary = vm::deletePrimaryCategory,
                     onDeleteSecondary = vm::deleteSecondaryCategory
+                    ,onRestore = vm::restore
+                    ,onPermanentlyDelete = vm::permanentlyDelete
                 )
             }
         }
@@ -100,8 +103,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
                 SummaryCard(todayTotal, todayEntries.size)
-                val shown = if (tab == 0) todayEntries else state.entries
-                if(tab==2) StatisticsView(state.entries, Modifier.weight(1f)) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.weight(1f))
+                val shown = if (tab == 0) todayEntries else activeEntries
+                if(tab==2) StatisticsView(activeEntries, Modifier.weight(1f)) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.weight(1f))
             }
         }
     }
@@ -135,7 +138,9 @@ private fun AppDrawer(
     onClearLogs: () -> Unit,
     onAddCategory: (String,String) -> Unit,
     onDeletePrimary: (String) -> Unit,
-    onDeleteSecondary: (String,String) -> Unit
+    onDeleteSecondary: (String,String) -> Unit,
+    onRestore: (Long) -> Unit,
+    onPermanentlyDelete: (Long) -> Unit
 ) {
     var section by remember { mutableIntStateOf(-1) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -157,18 +162,66 @@ private fun AppDrawer(
             label = { Text("识别指令设置") }, selected = section == 2,
             onClick = { section = 2 }, icon = { Icon(Icons.Default.EditNote, null) }, modifier = Modifier.padding(horizontal = 12.dp)
         )
+        NavigationDrawerItem(
+            label = { Text("回收站") }, selected = section == 4,
+            onClick = { section = 4 }, icon = { BadgedBox(badge = { if (state.entries.any { it.deletedAt > 0L }) Badge { Text(state.entries.count { it.deletedAt > 0L }.toString()) } }) { Icon(Icons.Default.DeleteOutline, null) } }, modifier = Modifier.padding(horizontal = 12.dp)
+        )
       } else {
-        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(8.dp)){IconButton({section=-1}){Icon(Icons.Default.ArrowBack,"返回设置菜单")};Text(when(section){0->"模型 Key 设置";1->"模型请求记录";2->"识别指令设置";else->"分类管理"},style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
+        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(8.dp)){IconButton({section=-1}){Icon(Icons.Default.ArrowBack,"返回设置菜单")};Text(when(section){0->"模型 Key 设置";1->"模型请求记录";2->"识别指令设置";3->"分类管理";else->"回收站"},style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
         HorizontalDivider()
         Box(Modifier.weight(1f)) {
             when (section) {
                 0 -> KeySettingsContent(state, onSelect, onSaveKey)
                 1 -> RequestLogsContent(state, onClearLogs)
                 2 -> PromptSettingsContent(state.recognitionPrompt, state.categories, onSavePrompt)
-                else -> CategorySettingsContent(state, onAddCategory, onDeletePrimary, onDeleteSecondary)
+                3 -> CategorySettingsContent(state, onAddCategory, onDeletePrimary, onDeleteSecondary)
+                else -> RecycleBinContent(state.entries.filter { it.deletedAt > 0L }, onRestore, onPermanentlyDelete)
             }
         }
       }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecycleBinContent(entries: List<LedgerEntry>, onRestore: (Long) -> Unit, onPermanentlyDelete: (Long) -> Unit) {
+    var pendingDelete by remember { mutableStateOf<LedgerEntry?>(null) }
+    if (entries.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("回收站为空", color = MaterialTheme.colorScheme.secondary) }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Text("向右滑动可恢复记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
+        items(entries.sortedByDescending { it.deletedAt }, key = { it.id }) { entry ->
+            val dismiss = rememberSwipeToDismissBoxState(confirmValueChange = {
+                if (it == SwipeToDismissBoxValue.StartToEnd) { onRestore(entry.id); true } else false
+            })
+            SwipeToDismissBox(
+                state = dismiss,
+                enableDismissFromEndToStart = false,
+                backgroundContent = { Box(Modifier.fillMaxSize().background(Color(0xFF2E7D32), RoundedCornerShape(12.dp)).padding(16.dp), contentAlignment = Alignment.CenterStart) { Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Restore, "恢复", tint = Color.White); Spacer(Modifier.width(6.dp)); Text("恢复", color = Color.White) } } }
+            ) {
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.meal, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${entry.primaryCategory} / ${entry.secondaryCategory} · ¥%.2f".format(entry.amount), style = MaterialTheme.typography.bodySmall)
+                            Text("删除于 ${formatTime(entry.deletedAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        IconButton({ pendingDelete = entry }) { Icon(Icons.Default.DeleteForever, "永久删除", tint = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+        }
+    }
+    pendingDelete?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("永久删除？") },
+            text = { Text("“${entry.meal}”永久删除后无法恢复。") },
+            confirmButton = { TextButton({ onPermanentlyDelete(entry.id); pendingDelete = null }) { Text("永久删除", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ pendingDelete = null }) { Text("取消") } }
+        )
     }
 }
 

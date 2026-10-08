@@ -187,6 +187,18 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteSecondaryCategory(primary: String, secondary: String) { val m=_state.value.categories.toMutableMap(); m[primary]=m[primary].orEmpty().filterNot{it==secondary}; categoryRepository.save(m); _state.value=_state.value.copy(categories=m) }
 
     fun delete(id: Long) {
+        val updated = _state.value.entries.map { if (it.id == id) it.copy(deletedAt = System.currentTimeMillis()) else it }
+        repository.save(updated)
+        _state.value = _state.value.copy(entries = updated)
+    }
+
+    fun restore(id: Long) {
+        val updated = _state.value.entries.map { if (it.id == id) it.copy(deletedAt = 0L) else it }
+        repository.save(updated)
+        _state.value = _state.value.copy(entries = updated)
+    }
+
+    fun permanentlyDelete(id: Long) {
         val updated = _state.value.entries.filterNot { it.id == id }
         repository.save(updated)
         _state.value = _state.value.copy(entries = updated)

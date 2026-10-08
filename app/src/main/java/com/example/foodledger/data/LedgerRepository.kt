@@ -23,7 +23,8 @@ class LedgerRepository(context: Context) {
                 secondaryCategory = item.optString("secondaryCategory", item.getString("category")),
                 transactionType = item.optString("transactionType", "EXPENSE"),
                 note = item.optString("note"),
-                imageUris = List(photos.length()) { photos.getString(it) }
+                imageUris = List(photos.length()) { photos.getString(it) },
+                deletedAt = item.optLong("deletedAt", 0L)
             )
         }
     }.getOrDefault(emptyList())
@@ -43,6 +44,7 @@ class LedgerRepository(context: Context) {
                 put("transactionType", entry.transactionType)
                 put("note", entry.note)
                 put("imageUris", JSONArray(entry.imageUris))
+                put("deletedAt", entry.deletedAt)
             })
         }
         prefs.edit().putString("entries", array.toString()).apply()

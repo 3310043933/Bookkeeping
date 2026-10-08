@@ -11,5 +11,6 @@ data class LedgerEntry(
     val secondaryCategory: String = category,
     val transactionType: String = "EXPENSE",
     val note: String,
-    val imageUris: List<String> = emptyList()
+    val imageUris: List<String> = emptyList(),
+    val deletedAt: Long = 0L
 )
