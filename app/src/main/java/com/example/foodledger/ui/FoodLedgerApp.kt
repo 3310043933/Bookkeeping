@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -114,7 +115,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
             onRemoveImage = vm::removeImage,
             onRecognize = vm::recognizeImages,
             onSelectRecognized = vm::selectRecognizedResult,
-            onSaveAllRecognized = { type -> vm.saveAllRecognizedResults(type); vm.consumeRecognition(); editingEntry=null; showAdd=false },
+            onSaveRecognized = { results, type -> vm.saveRecognizedResults(results, type); vm.consumeRecognition(); editingEntry=null; showAdd=false },
             onSave = { meal, amount, date, primary, secondary, type, note ->
                 vm.saveEntry(editingEntry, meal, amount, date, primary, secondary, type, note)
                 vm.consumeRecognition()
@@ -381,7 +382,7 @@ private fun AddEntrySheet(
     onRemoveImage: (Uri) -> Unit,
     onRecognize: () -> Unit,
     onSelectRecognized: (RecognitionResult) -> Unit,
-    onSaveAllRecognized: (String) -> Unit,
+    onSaveRecognized: (List<RecognitionResult>, String) -> Unit,
     onSave: (String, Double, String, String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -394,6 +395,11 @@ private fun AddEntrySheet(
     var note by remember(existing) { mutableStateOf(existing?.note.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     var previewUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedResultIndexes by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+    LaunchedEffect(state.recognizedResults) {
+        selectedResultIndexes = state.recognizedResults.indices.toSet()
+    }
 
     LaunchedEffect(state.recognizedMeal) {
         if (state.recognizedMeal.isNotBlank()) {
@@ -487,20 +493,50 @@ private fun AddEntrySheet(
                 item { Text(state.recognitionError, color = MaterialTheme.colorScheme.error) }
             }
             if (state.recognizedResults.size > 1) {
-                item { Text("识别到 ${state.recognizedResults.size} 条记录，点击可查看或修改", fontWeight = FontWeight.SemiBold) }
-                items(state.recognizedResults) { result ->
-                    Card(onClick = { onSelectRecognized(result) }, modifier = Modifier.fillMaxWidth()) {
-                        ListItem(
-                            headlineContent = { Text(result.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text("${result.primaryCategory} / ${result.secondaryCategory} · ${result.date}") },
-                            trailingContent = { Text("¥%.2f".format(result.amount), fontWeight = FontWeight.Bold) }
-                        )
+                item {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("识别到 ${state.recognizedResults.size} 条", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            selectedResultIndexes = if (selectedResultIndexes.size == state.recognizedResults.size) emptySet() else state.recognizedResults.indices.toSet()
+                        }) { Text(if (selectedResultIndexes.size == state.recognizedResults.size) "全部取消" else "全部选择") }
                     }
                 }
-                item { Button({ onSaveAllRecognized(type) }, Modifier.fillMaxWidth()) { Text("一次保存全部 ${state.recognizedResults.size} 条") } }
+                item {
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(40.dp)); Text("商品 / 分类", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium); Text("日期", Modifier.width(82.dp), style = MaterialTheme.typography.labelMedium); Text("金额", Modifier.width(68.dp), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                itemsIndexed(state.recognizedResults) { index, result ->
+                    val checked = index in selectedResultIndexes
+                    Surface(
+                        Modifier.fillMaxWidth().clickable { onSelectRecognized(result) },
+                        color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f) else MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked, { isChecked -> selectedResultIndexes = if (isChecked) selectedResultIndexes + index else selectedResultIndexes - index })
+                            Column(Modifier.weight(1f)) {
+                                Text(result.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                Text("${result.primaryCategory} / ${result.secondaryCategory}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                            }
+                            Text(result.date.ifBlank { "--" }, Modifier.width(82.dp), maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                            Text("¥%.2f".format(result.amount), Modifier.width(68.dp), maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                item {
+                    Button(
+                        onClick = { onSaveRecognized(state.recognizedResults.filterIndexed { index, _ -> index in selectedResultIndexes }, type) },
+                        enabled = selectedResultIndexes.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) { Text("保存已选择的 ${selectedResultIndexes.size} 条") }
+                }
             }
             error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
-            item {
+            if (state.recognizedResults.size <= 1) item {
                 Button(
                     onClick = {
                         val value = amount.toDoubleOrNull()

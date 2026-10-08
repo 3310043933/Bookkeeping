@@ -145,13 +145,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun saveAllRecognizedResults(type: String) {
+    fun saveRecognizedResults(results: List<RecognitionResult>, type: String) {
         val current = _state.value
-        if (current.recognizedResults.isEmpty()) return
+        if (results.isEmpty()) return
         val now = System.currentTimeMillis()
         val formatter = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA)
         val images = current.selectedImages.map(Uri::toString)
-        val added = current.recognizedResults.mapIndexed { index, result ->
+        val added = results.mapIndexed { index, result ->
             LedgerEntry(
                 id = now + index, createdAt = now + index,
                 transactionDate = runCatching { formatter.parse(result.date)?.time }.getOrNull() ?: now,
