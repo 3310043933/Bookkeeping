@@ -6,6 +6,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,6 +36,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.example.foodledger.data.LedgerEntry
 import com.example.foodledger.recognition.ModelProvider
+import com.example.foodledger.recognition.RecognitionResult
+import com.example.foodledger.recognition.FoodRecognitionService
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -108,6 +113,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
             onImages = vm::setImages,
             onRemoveImage = vm::removeImage,
             onRecognize = vm::recognizeImages,
+            onSelectRecognized = vm::selectRecognizedResult,
+            onSaveAllRecognized = { type -> vm.saveAllRecognizedResults(type); vm.consumeRecognition(); editingEntry=null; showAdd=false },
             onSave = { meal, amount, date, primary, secondary, type, note ->
                 vm.saveEntry(editingEntry, meal, amount, date, primary, secondary, type, note)
                 vm.consumeRecognition()
@@ -156,7 +163,7 @@ private fun AppDrawer(
             when (section) {
                 0 -> KeySettingsContent(state, onSelect, onSaveKey)
                 1 -> RequestLogsContent(state, onClearLogs)
-                2 -> PromptSettingsContent(state.recognitionPrompt, onSavePrompt)
+                2 -> PromptSettingsContent(state.recognitionPrompt, state.categories, onSavePrompt)
                 else -> CategorySettingsContent(state, onAddCategory, onDeletePrimary, onDeleteSecondary)
             }
         }
@@ -287,15 +294,21 @@ private fun RequestLogsContent(state: LedgerUiState, onClearLogs: () -> Unit) {
 }
 
 @Composable
-private fun PromptSettingsContent(prompt: String, onSavePrompt: (String) -> Unit) {
+private fun PromptSettingsContent(prompt: String, categoryTree: Map<String, List<String>>, onSavePrompt: (String) -> Unit) {
     var draft by remember(prompt) { mutableStateOf(prompt) }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    val actualPrompt = remember(draft, categoryTree) { FoodRecognitionService.buildPrompt(draft, categoryTree) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("让模型做什么", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text("JSON 字段格式由应用固定附加，这里只需描述识别规则。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth().weight(1f), label = { Text("自定义识别指令") }, minLines = 8)
+        OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), label = { Text("自定义识别指令") }, minLines = 6)
         Spacer(Modifier.height(12.dp))
         Button(onClick = { onSavePrompt(draft) }, modifier = Modifier.fillMaxWidth()) { Text("保存识别指令") }
+        Spacer(Modifier.height(20.dp))
+        Text("实际发送的完整指令", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("包含当前分类树和固定 JSON 数组格式，会随上面的内容实时更新。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(actualPrompt, {}, Modifier.fillMaxWidth(), readOnly = true, minLines = 10)
     }
 }
 
@@ -367,6 +380,8 @@ private fun AddEntrySheet(
     onImages: (List<Uri>) -> Unit,
     onRemoveImage: (Uri) -> Unit,
     onRecognize: () -> Unit,
+    onSelectRecognized: (RecognitionResult) -> Unit,
+    onSaveAllRecognized: (String) -> Unit,
     onSave: (String, Double, String, String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -378,6 +393,7 @@ private fun AddEntrySheet(
     var type by remember(existing) { mutableStateOf(existing?.transactionType ?: "EXPENSE") }
     var note by remember(existing) { mutableStateOf(existing?.note.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var previewUri by remember { mutableStateOf<Uri?>(null) }
 
     LaunchedEffect(state.recognizedMeal) {
         if (state.recognizedMeal.isNotBlank()) {
@@ -449,7 +465,7 @@ private fun AddEntrySheet(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(state.selectedImages, key = { it.toString() }) { uri ->
                             Box {
-                                AsyncImage(uri, null, Modifier.size(86.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
+                                AsyncImage(uri, "点击放大图片", Modifier.size(86.dp).clip(RoundedCornerShape(12.dp)).clickable { previewUri = uri }, contentScale = ContentScale.Crop)
                                 IconButton(
                                     onClick = { onRemoveImage(uri) },
                                     modifier = Modifier.align(Alignment.TopEnd).size(28.dp).background(Color.Black.copy(alpha = .55f), CircleShape)
@@ -470,6 +486,19 @@ private fun AddEntrySheet(
             if (state.recognitionError.isNotBlank()) {
                 item { Text(state.recognitionError, color = MaterialTheme.colorScheme.error) }
             }
+            if (state.recognizedResults.size > 1) {
+                item { Text("识别到 ${state.recognizedResults.size} 条记录，点击可查看或修改", fontWeight = FontWeight.SemiBold) }
+                items(state.recognizedResults) { result ->
+                    Card(onClick = { onSelectRecognized(result) }, modifier = Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = { Text(result.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text("${result.primaryCategory} / ${result.secondaryCategory} · ${result.date}") },
+                            trailingContent = { Text("¥%.2f".format(result.amount), fontWeight = FontWeight.Bold) }
+                        )
+                    }
+                }
+                item { Button({ onSaveAllRecognized(type) }, Modifier.fillMaxWidth()) { Text("一次保存全部 ${state.recognizedResults.size} 条") } }
+            }
             error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
             item {
                 Button(
@@ -486,6 +515,16 @@ private fun AddEntrySheet(
             }
         }
       }
+    }
+    previewUri?.let { uri ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { previewUri = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                AsyncImage(uri, "图片预览", Modifier.fillMaxSize().clickable { previewUri = null }, contentScale = ContentScale.Fit)
+                IconButton({ previewUri = null }, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).background(Color.Black.copy(alpha=.5f), CircleShape)) {
+                    Icon(Icons.Default.Close, "关闭预览", tint = Color.White)
+                }
+            }
+        }
     }
 }
 

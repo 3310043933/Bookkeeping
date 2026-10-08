@@ -12,6 +12,7 @@ import com.example.foodledger.recognition.ModelProvider
 import com.example.foodledger.recognition.ModelRequestLog
 import com.example.foodledger.recognition.ModelSettingsRepository
 import com.example.foodledger.recognition.RequestLogRepository
+import com.example.foodledger.recognition.RecognitionResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,7 @@ data class LedgerUiState(
     val recognizedAmount: String = "",
     val recognizedDate: String = "",
     val recognizedNote: String = "",
+    val recognizedResults: List<RecognitionResult> = emptyList(),
     val selectedProvider: ModelProvider = ModelProvider.OPENAI,
     val providerKeys: Map<ModelProvider, String> = emptyMap(),
     val recognitionPrompt: String = ModelSettingsRepository.DEFAULT_PROMPT,
@@ -68,7 +70,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             val prompt = _state.value.recognitionPrompt
             runCatching {
                 recognition.recognize(images, provider, _state.value.providerKeys[provider].orEmpty(), prompt, _state.value.categories)
-            }.onSuccess { result ->
+            }.onSuccess { results ->
+                val result = results.firstOrNull() ?: error("模型没有返回有效记录")
                 _state.value = _state.value.copy(
                     recognizing = false,
                     recognizedMeal = result.title,
@@ -77,9 +80,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                     recognizedAmount = if (result.amount > 0) result.amount.toString() else "",
                     recognizedDate = result.date,
                     recognizedNote = result.description,
+                    recognizedResults = results,
                     requestLogs = requestLogRepository.add(ModelRequestLog(
                         id = started, timestamp = started, provider = provider.displayName,
-                        model = provider.modelName, imageCount = images.size, prompt = prompt,
+                        model = provider.modelName, imageCount = images.size, prompt = FoodRecognitionService.buildPrompt(prompt, _state.value.categories),
                         response = result.rawResponse, error = "", durationMs = System.currentTimeMillis() - started
                     ))
                 )
@@ -89,7 +93,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                     recognitionError = error.message ?: "识别失败，请检查网络和 Key",
                     requestLogs = requestLogRepository.add(ModelRequestLog(
                         id = started, timestamp = started, provider = provider.displayName,
-                        model = provider.modelName, imageCount = images.size, prompt = prompt,
+                        model = provider.modelName, imageCount = images.size, prompt = FoodRecognitionService.buildPrompt(prompt, _state.value.categories),
                         response = "", error = error.message ?: "未知错误", durationMs = System.currentTimeMillis() - started
                     ))
                 )
@@ -125,8 +129,41 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             recognizedAmount = "",
             recognizedDate = "",
             recognizedNote = "",
+            recognizedResults = emptyList(),
             recognitionError = ""
         )
+    }
+
+    fun selectRecognizedResult(result: RecognitionResult) {
+        _state.value = _state.value.copy(
+            recognizedMeal = result.title,
+            recognizedPrimaryCategory = result.primaryCategory,
+            recognizedCategory = result.secondaryCategory,
+            recognizedAmount = if (result.amount > 0) result.amount.toString() else "",
+            recognizedDate = result.date,
+            recognizedNote = result.description
+        )
+    }
+
+    fun saveAllRecognizedResults(type: String) {
+        val current = _state.value
+        if (current.recognizedResults.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val formatter = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA)
+        val images = current.selectedImages.map(Uri::toString)
+        val added = current.recognizedResults.mapIndexed { index, result ->
+            LedgerEntry(
+                id = now + index, createdAt = now + index,
+                transactionDate = runCatching { formatter.parse(result.date)?.time }.getOrNull() ?: now,
+                meal = result.title, amount = result.amount,
+                category = result.secondaryCategory, primaryCategory = result.primaryCategory,
+                secondaryCategory = result.secondaryCategory, transactionType = type,
+                note = result.description, imageUris = images
+            )
+        }
+        val updated = added + current.entries
+        repository.save(updated)
+        _state.value = current.copy(entries = updated, selectedImages = emptyList(), recognizedResults = emptyList())
     }
 
     fun saveEntry(existing: LedgerEntry?, meal: String, amount: Double, date: String, primary: String, secondary: String, type: String, note: String) {

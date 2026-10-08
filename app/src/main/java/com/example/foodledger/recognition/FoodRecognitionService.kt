@@ -29,12 +29,11 @@ data class RecognitionResult(
 }
 
 class FoodRecognitionService(private val context: Context) {
-    suspend fun recognize(images: List<Uri>, provider: ModelProvider, apiKey: String, customPrompt: String, categories: Map<String,List<String>>): RecognitionResult =
+    suspend fun recognize(images: List<Uri>, provider: ModelProvider, apiKey: String, customPrompt: String, categories: Map<String,List<String>>): List<RecognitionResult> =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "请先在左上角菜单中填写 ${provider.displayName} Key" }
             val encoded = images.map(::encodeImage)
-            val categoryRules = categories.entries.joinToString("；") { (primary, secondary) -> "$primary：${secondary.joinToString("、")}" }
-            val prompt = "$customPrompt\n可用分类树如下，只能从中选择：$categoryRules"
+            val prompt = buildPrompt(customPrompt, categories)
             val response = when (provider) {
                 ModelProvider.OPENAI -> callOpenAiCompatible("https://api.openai.com/v1/chat/completions", provider.modelName, apiKey, encoded, prompt)
                 ModelProvider.DEEPSEEK -> callOpenAiCompatible("https://api.deepseek.com/chat/completions", provider.modelName, apiKey, encoded, prompt)
@@ -116,9 +115,13 @@ class FoodRecognitionService(private val context: Context) {
         }
     }
 
-    private fun parseResult(raw: String, categories: Map<String,List<String>>): RecognitionResult {
+    private fun parseResult(raw: String, categories: Map<String,List<String>>): List<RecognitionResult> {
         val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        val json = JSONObject(cleaned)
+        val array = if (cleaned.startsWith("[")) JSONArray(cleaned) else JSONArray().put(JSONObject(cleaned))
+        return List(array.length()) { index -> parseItem(array.getJSONObject(index), raw, categories) }
+    }
+
+    private fun parseItem(json: JSONObject, raw: String, categories: Map<String,List<String>>): RecognitionResult {
         val requestedPrimary=json.optString("一级分类").trim()
         val primary=requestedPrimary.takeIf{it in categories} ?: categories.keys.firstOrNull().orEmpty()
         val requestedSecondary=json.optString("二级分类").trim()
@@ -135,11 +138,16 @@ class FoodRecognitionService(private val context: Context) {
         )
     }
 
-    private fun finalPrompt(customPrompt: String, categories: Map<String,List<String>> = emptyMap()) = """$customPrompt
-必须只返回一个合法JSON对象，不得包含Markdown或额外文字。字段和格式必须严格为：
-{"店家":"店家名称，没有则为空字符串","商品":"商品或餐食名称","主要描述":"商品明细、规格或识别说明","金额":0.00,"日期":"2026-09-30","一级分类":"餐饮","二级分类":"外卖"}
-金额必须是JSON数字。“一级分类”和“二级分类”必须同时返回，且二级分类必须属于一级分类。"""
+    private fun finalPrompt(customPrompt: String) = customPrompt
 
-    private companion object {
+    companion object {
+        fun buildPrompt(customPrompt: String, categories: Map<String,List<String>>): String {
+            val tree = categories.entries.joinToString("；") { (p, children) -> "$p：${children.joinToString("、")}" }
+            return """$customPrompt
+可用分类树如下，只能从中选择：$tree
+必须只返回合法JSON数组，不得包含Markdown或额外文字。每一条独立订单/消费记录返回一个数组元素，即使只有一条也必须使用数组。格式严格为：
+[{"店家":"店家名称，没有则为空字符串","商品":"商品或餐食名称","主要描述":"商品明细、规格或识别说明","金额":0.00,"日期":"2026-10-08","一级分类":"餐饮","二级分类":"外卖"}]
+金额必须是JSON数字。发现多条订单、账单或相互独立的消费时必须分别返回多个元素。“一级分类”和“二级分类”必须同时返回，且二级分类必须属于一级分类。"""
+        }
     }
 }
