@@ -9,6 +9,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,6 +32,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -81,30 +92,37 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
         Scaffold(
             topBar = {
                 CenterAlignedTopAppBar(
-                    title = { Text("食记账", fontWeight = FontWeight.Bold) },
+                    title = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.AutoAwesome, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text("食记账", fontWeight = FontWeight.Bold) } },
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
                             Icon(Icons.Default.Menu, "模型设置")
                         }
                     },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.background.copy(alpha = .96f))
                 )
             },
             bottomBar = {
-                NavigationBar {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp) {
                     NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Home, null) }, label = { Text("今天") })
                 NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Default.ReceiptLong, null) }, label = { Text("全部") })
                 NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.BarChart, null) }, label = { Text("统计") })
                 }
             },
             floatingActionButton = {
-                FloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, "记一笔") }
+                ExtendedFloatingActionButton(onClick = { showAdd = true }, icon = { Icon(Icons.Default.Add, "记一笔") }, text = { Text("记一笔", fontWeight = FontWeight.SemiBold) })
             }
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
                 SummaryCard(todayTotal, todayEntries.size)
                 val shown = if (tab == 0) todayEntries else activeEntries
-                if(tab==2) StatisticsView(activeEntries, Modifier.weight(1f)) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.weight(1f))
+                AnimatedContent(
+                    targetState = tab,
+                    modifier = Modifier.weight(1f),
+                    transitionSpec = { (fadeIn(tween(220)) + slideInHorizontally { it / 10 }).togetherWith(fadeOut(tween(150)) + slideOutHorizontally { -it / 10 }) },
+                    label = "主页切换"
+                ) { selectedTab ->
+                    if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize())
+                }
             }
         }
     }
@@ -145,7 +163,10 @@ private fun AppDrawer(
     var section by remember { mutableIntStateOf(-1) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
       if(section==-1){
-        Text("食记账设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp))
+        Box(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surface))).padding(22.dp)) {
+            Column { Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.height(10.dp)); Text("食记账设置", style = MaterialTheme.typography.headlineSmall); Text("模型、分类与数据管理", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall) }
+        }
+        Spacer(Modifier.height(8.dp))
         NavigationDrawerItem(
             label = { Text("模型 Key 设置") }, selected = section == 0,
             onClick = { section = 0 }, icon = { Icon(Icons.Default.Key, null) }, modifier = Modifier.padding(horizontal = 12.dp)
@@ -368,18 +389,20 @@ private fun PromptSettingsContent(prompt: String, categoryTree: Map<String, List
 
 @Composable
 private fun SummaryCard(total: Double, count: Int) {
-    Card(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+    Surface(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().shadow(10.dp, RoundedCornerShape(24.dp), ambientColor = MaterialTheme.colorScheme.primary.copy(alpha=.12f), spotColor = MaterialTheme.colorScheme.primary.copy(alpha=.18f)),
+        shape = RoundedCornerShape(24.dp), color = Color.Transparent
     ) {
-        Row(Modifier.padding(20.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.background(Brush.linearGradient(listOf(Color(0xFFFFD7C6), Color(0xFFFFEEE7)))).padding(horizontal = 22.dp, vertical = 24.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column {
-                Text("今天花了", color = MaterialTheme.colorScheme.secondary)
-                Text("¥ %.2f".format(total), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Today, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(6.dp)); Text("今日消费", color = MaterialTheme.colorScheme.secondary) }
+                Spacer(Modifier.height(7.dp))
+                AnimatedContent(total, label = "金额变化") { value -> Text("¥ %.2f".format(value), style = MaterialTheme.typography.headlineMedium, color = Color(0xFF4A1608)) }
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text("饮食记录", color = MaterialTheme.colorScheme.secondary)
-                Text("$count 笔", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Text("今日记录", color = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.height(7.dp))
+                AnimatedContent(count, label = "笔数变化") { value -> Text("$value 笔", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary) }
             }
         }
     }
@@ -391,9 +414,10 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
     if (entries.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Default.Restaurant, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = .45f))
+                Box(Modifier.size(88.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Default.ReceiptLong, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary) }
                 Spacer(Modifier.height(12.dp))
-                Text("还没有记录，点右下角记一笔", color = MaterialTheme.colorScheme.secondary)
+                Text("今天还没有记录", style = MaterialTheme.typography.titleMedium)
+                Text("点右下角开始记一笔", color = MaterialTheme.colorScheme.secondary)
             }
         }
         return
@@ -408,10 +432,10 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
 
 @Composable
 private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
-    Card(onClick={onEdit(entry)},modifier=Modifier.fillMaxWidth()) {
+    Card(onClick={onEdit(entry)},modifier=Modifier.fillMaxWidth().animateContentSize(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.RestaurantMenu, null, tint = MaterialTheme.colorScheme.primary)
+            Box(Modifier.size(48.dp).background(if(entry.transactionType=="INCOME") Color(0xFFE1F3DF) else MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                Icon(if(entry.transactionType=="INCOME") Icons.Default.SouthWest else Icons.Default.RestaurantMenu, null, tint = if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -420,7 +444,7 @@ private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
                 if (entry.note.isNotBlank()) Text(entry.note, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 if (entry.imageUris.isNotEmpty()) Text("${entry.imageUris.size} 张图片", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
-            Text("${if(entry.transactionType=="INCOME") "+" else "-"}¥ %.2f".format(entry.amount), fontWeight = FontWeight.Bold, color=if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.error)
+            Surface(color = if(entry.transactionType=="INCOME") Color(0xFFE1F3DF) else MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(10.dp)) { Text("${if(entry.transactionType=="INCOME") "+" else "-"}¥ %.2f".format(entry.amount), Modifier.padding(horizontal=9.dp,vertical=6.dp), fontWeight = FontWeight.Bold, color=if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary) }
         }
     }
 }
