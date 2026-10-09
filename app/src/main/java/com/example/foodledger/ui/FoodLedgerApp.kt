@@ -422,17 +422,30 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
         }
         return
     }
-    LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        modifier,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
         items(entries, key = { it.id }) { entry ->
             val dismiss=rememberSwipeToDismissBoxState(confirmValueChange={if(it==SwipeToDismissBoxValue.EndToStart){onDelete(entry.id);true}else false})
-            SwipeToDismissBox(state=dismiss,enableDismissFromStartToEnd=false,backgroundContent={Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.error,RoundedCornerShape(12.dp)).padding(16.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"删除",tint=Color.White)}}){EntryCard(entry,onEdit)}
+            SwipeToDismissBox(state=dismiss,enableDismissFromStartToEnd=false,backgroundContent={Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.error,RoundedCornerShape(20.dp)).padding(16.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"删除",tint=Color.White)}}){EntryCard(entry,onEdit)}
         }
     }
 }
 
 @Composable
 private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
-    Card(onClick={onEdit(entry)},modifier=Modifier.fillMaxWidth().animateContentSize(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
+    val cardColor = if (entry.transactionType == "INCOME") Color(0xFFF0F8EE) else Color(0xFFFFF1EB)
+    val cardBorder = if (entry.transactionType == "INCOME") Color(0xFFD6EAD2) else Color(0xFFF4DCD2)
+    Card(
+        onClick={onEdit(entry)},
+        modifier=Modifier.fillMaxWidth().animateContentSize(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).background(if(entry.transactionType=="INCOME") Color(0xFFE1F3DF) else MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
                 Icon(if(entry.transactionType=="INCOME") Icons.Default.SouthWest else Icons.Default.RestaurantMenu, null, tint = if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary)
@@ -506,12 +519,12 @@ private fun AddEntrySheet(
             item { Row(verticalAlignment=Alignment.CenterVertically){IconButton(onDismiss){Icon(Icons.Default.ArrowBack,"返回")};Text(if(existing==null) "记一笔" else "修改记录", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)} }
             item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(type=="EXPENSE",{type="EXPENSE"},{Text("消费 -")}); FilterChip(type=="INCOME",{type="INCOME"},{Text("收入 +")}) } }
             item {
-                OutlinedTextField(meal, { meal = it; error = null }, Modifier.fillMaxWidth(), label = { Text("今天吃了什么") }, singleLine = true)
+                OutlinedTextField(meal, { meal = it; error = null }, Modifier.fillMaxWidth(), label = { Text(if (type == "INCOME") "收入来源" else "消费了什么") }, singleLine = true)
             }
             item {
                 OutlinedTextField(
                     amount, { amount = it.filter { ch -> ch.isDigit() || ch == '.' }; error = null },
-                    Modifier.fillMaxWidth(), label = { Text("花费金额") }, prefix = { Text("¥ ") }, singleLine = true
+                    Modifier.fillMaxWidth(), label = { Text(if (type == "INCOME") "收入金额" else "消费金额") }, prefix = { Text("¥ ") }, singleLine = true
                 )
             }
             item { OutlinedTextField(date,{date=it},Modifier.fillMaxWidth(),label={Text("日期（yyyy-MM-dd）")},singleLine=true) }
@@ -618,7 +631,7 @@ private fun AddEntrySheet(
                     onClick = {
                         val value = amount.toDoubleOrNull()
                         when {
-                            meal.isBlank() -> error = "请填写吃了什么"
+                            meal.isBlank() -> error = if (type == "INCOME") "请填写收入来源" else "请填写消费了什么"
                             value == null || value < 0 -> error = "请输入正确金额"
                             else -> onSave(meal, value, date, primary, secondary, type, note)
                         }
