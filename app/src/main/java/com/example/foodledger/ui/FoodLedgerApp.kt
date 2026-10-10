@@ -259,13 +259,154 @@ private fun RecycleBinContent(entries: List<LedgerEntry>, onRestore: (Long) -> U
  pendingSecondary?.let{pair->AlertDialog(onDismissRequest={pendingSecondary=null},title={Text("删除二级分类？")},text={Text("确定删除“${pair.second}”吗？已有账目不会被删除。")},confirmButton={TextButton({onDeleteSecondary(pair.first,pair.second);pendingSecondary=null}){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({pendingSecondary=null}){Text("取消")}})}
 }
 
-@Composable private fun StatisticsView(entries:List<LedgerEntry>,modifier:Modifier=Modifier){
- var days by remember{mutableIntStateOf(7)};val since=startOfToday()-(days-1)*86400000L;val list=entries.filter{it.transactionDate>=since};val expense=list.filter{it.transactionType=="EXPENSE"}.sumOf{it.amount};val income=list.filter{it.transactionType=="INCOME"}.sumOf{it.amount};
- LazyColumn(modifier,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-  item{Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){FilterChip(days==7,{days=7},{Text("本周")});FilterChip(days==30,{days=30},{Text("本月")});FilterChip(days==365,{days=365},{Text("本年")})}}
-  item{Card{Row(Modifier.fillMaxWidth().padding(20.dp),horizontalArrangement=Arrangement.SpaceBetween){Column{Text("收入");Text("+¥%.2f".format(income),color=Color(0xFF2E7D32),fontWeight=FontWeight.Bold)};Column{Text("消费");Text("-¥%.2f".format(expense),color=MaterialTheme.colorScheme.error,fontWeight=FontWeight.Bold)};Column{Text("结余");Text("¥%.2f".format(income-expense),fontWeight=FontWeight.Bold)}}}}
-  items(list.filter{it.transactionType=="EXPENSE"}.groupBy{it.primaryCategory}.mapValues{it.value.sumOf{e->e.amount}}.entries.sortedByDescending{it.value}){e->ListItem(headlineContent={Text(e.key)},trailingContent={Text("¥%.2f".format(e.value))})}
- }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modifier) {
+    var range by remember { mutableIntStateOf(1) }
+    var chartType by remember { mutableIntStateOf(0) }
+    val now = remember { Calendar.getInstance() }
+    var calendarYear by remember { mutableIntStateOf(now.get(Calendar.YEAR)) }
+    var calendarMonth by remember { mutableIntStateOf(now.get(Calendar.MONTH)) }
+    val bounds = remember(range) { statisticsBounds(range) }
+    val list = entries.filter { it.transactionDate in bounds.first until bounds.second }
+    val expense = list.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
+    val income = list.filter { it.transactionType == "INCOME" }.sumOf { it.amount }
+
+    LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("日趋势", "月趋势", "年趋势").forEachIndexed { index, label ->
+                    FilterChip(range == index, { range = index }, { Text(label) }, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .48f))) {
+                Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    StatisticAmount("收入", "+¥%.2f".format(income), Color(0xFF2E7D32))
+                    StatisticAmount("消费", "-¥%.2f".format(expense), MaterialTheme.colorScheme.primary)
+                    StatisticAmount("结余", "¥%.2f".format(income - expense), MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("消费图表", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        SingleChoiceSegmentedButtonRow {
+                            SegmentedButton(chartType == 0, { chartType = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("柱状") }
+                            SegmentedButton(chartType == 1, { chartType = 1 }, shape = SegmentedButtonDefaults.itemShape(1, 2), icon = {}) { Text("日历") }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    AnimatedContent(chartType, label = "图表切换") { type ->
+                        if (type == 0) SpendingBarChart(entries, range) else SpendingCalendar(
+                            entries = entries,
+                            year = calendarYear,
+                            month = calendarMonth,
+                            onPrevious = {
+                                if (calendarMonth == 0) { calendarMonth = 11; calendarYear-- } else calendarMonth--
+                            },
+                            onNext = {
+                                if (calendarMonth == 11) { calendarMonth = 0; calendarYear++ } else calendarMonth++
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        item { Text("分类支出", style = MaterialTheme.typography.titleMedium) }
+        val categoryTotals = list.filter { it.transactionType == "EXPENSE" }.groupBy { it.primaryCategory }.mapValues { it.value.sumOf { e -> e.amount } }.entries.sortedByDescending { it.value }
+        if (categoryTotals.isEmpty()) item { Text("当前周期暂无消费", color = MaterialTheme.colorScheme.secondary) }
+        items(categoryTotals) { item ->
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f), shape = RoundedCornerShape(14.dp)) {
+                ListItem(headlineContent = { Text(item.key) }, trailingContent = { Text("¥%.2f".format(item.value), fontWeight = FontWeight.SemiBold) }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatisticAmount(label: String, value: String, color: Color) {
+    Column { Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary); Spacer(Modifier.height(4.dp)); Text(value, fontWeight = FontWeight.Bold, color = color) }
+}
+
+@Composable
+private fun SpendingBarChart(entries: List<LedgerEntry>, range: Int) {
+    val buckets = remember(entries, range) { spendingBuckets(entries, range) }
+    val max = buckets.maxOfOrNull { it.second }?.takeIf { it > 0 } ?: 1.0
+    Column {
+        Row(Modifier.fillMaxWidth().height(190.dp), horizontalArrangement = Arrangement.spacedBy(if (buckets.size > 20) 2.dp else 6.dp), verticalAlignment = Alignment.Bottom) {
+            buckets.forEachIndexed { index, bucket ->
+                Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth(if (buckets.size > 20) .7f else .58f).fillMaxHeight((bucket.second / max).toFloat().coerceIn(.025f, 1f)).background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)))
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    val showLabel = buckets.size <= 12 || index % 5 == 0 || index == buckets.lastIndex
+                    Text(if (showLabel) bucket.first else "", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("最高 ¥%.2f · 共 ¥%.2f".format(max, buckets.sumOf { it.second }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+    }
+}
+
+@Composable
+private fun SpendingCalendar(entries: List<LedgerEntry>, year: Int, month: Int, onPrevious: () -> Unit, onNext: () -> Unit) {
+    val calendar = remember(year, month) { Calendar.getInstance().apply { set(year, month, 1, 0, 0, 0); set(Calendar.MILLISECOND, 0) } }
+    val days = calendar.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val offset = (calendar.get(Calendar.DAY_OF_WEEK) + 5) % 7
+    val values = remember(entries, year, month) {
+        (1..days).associateWith { day ->
+            entries.filter { entry ->
+                if (entry.transactionType != "EXPENSE") false else Calendar.getInstance().apply { timeInMillis = entry.transactionDate }.let {
+                    it.get(Calendar.YEAR) == year && it.get(Calendar.MONTH) == month && it.get(Calendar.DAY_OF_MONTH) == day
+                }
+            }.sumOf { it.amount }
+        }
+    }
+    val max = values.values.maxOrNull()?.takeIf { it > 0 } ?: 1.0
+    Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onPrevious) { Icon(Icons.Default.ChevronLeft, "上个月") }
+            Text("${year}年${month + 1}月", Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.SemiBold)
+            IconButton(onNext) { Icon(Icons.Default.ChevronRight, "下个月") }
+        }
+        Row(Modifier.fillMaxWidth()) { listOf("一", "二", "三", "四", "五", "六", "日").forEach { Text(it, Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary) } }
+        Spacer(Modifier.height(6.dp))
+        val cells = List(offset) { 0 } + (1..days).toList()
+        cells.chunked(7).forEach { week ->
+            Row(Modifier.fillMaxWidth()) {
+                (week + List(7 - week.size) { 0 }).forEach { day ->
+                    val amount = values[day] ?: 0.0
+                    val alpha = if (amount == 0.0) .04f else (.14f + .72f * (amount / max).toFloat()).coerceAtMost(.86f)
+                    Box(Modifier.weight(1f).padding(3.dp).aspectRatio(1f).background(MaterialTheme.colorScheme.primary.copy(alpha = alpha), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                        if (day > 0) Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(day.toString(), style = MaterialTheme.typography.bodySmall); if (amount > 0) Text("%.0f".format(amount), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) { Text("少", style = MaterialTheme.typography.labelSmall); Spacer(Modifier.width(6.dp)); repeat(4) { index -> Box(Modifier.padding(2.dp).size(18.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = .15f + index * .2f), RoundedCornerShape(5.dp))) }; Spacer(Modifier.width(4.dp)); Text("多", style = MaterialTheme.typography.labelSmall) }
+    }
+}
+
+private fun statisticsBounds(range: Int): Pair<Long, Long> {
+    val start = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+    when (range) { 0 -> start.add(Calendar.DAY_OF_MONTH, -6); 1 -> start.set(Calendar.DAY_OF_MONTH, 1); else -> { start.set(Calendar.MONTH, 0); start.set(Calendar.DAY_OF_MONTH, 1) } }
+    val end = (start.clone() as Calendar).apply { when (range) { 0 -> add(Calendar.DAY_OF_MONTH, 7); 1 -> add(Calendar.MONTH, 1); else -> add(Calendar.YEAR, 1) } }
+    return start.timeInMillis to end.timeInMillis
+}
+
+private fun spendingBuckets(entries: List<LedgerEntry>, range: Int): List<Pair<String, Double>> {
+    val expenses = entries.filter { it.transactionType == "EXPENSE" }
+    return when (range) {
+        0 -> (6 downTo 0).map { ago -> Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -ago) }.let { cal -> val day = cal.get(Calendar.DAY_OF_YEAR); val year = cal.get(Calendar.YEAR); "${cal.get(Calendar.MONTH)+1}/${cal.get(Calendar.DAY_OF_MONTH)}" to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==year && it.get(Calendar.DAY_OF_YEAR)==day } }.sumOf { it.amount } } }
+        1 -> Calendar.getInstance().let { now -> (1..now.getActualMaximum(Calendar.DAY_OF_MONTH)).map { day -> day.toString() to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==now.get(Calendar.YEAR) && it.get(Calendar.MONTH)==now.get(Calendar.MONTH) && it.get(Calendar.DAY_OF_MONTH)==day } }.sumOf { it.amount } } }
+        else -> Calendar.getInstance().get(Calendar.YEAR).let { year -> (0..11).map { month -> "${month+1}月" to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==year && it.get(Calendar.MONTH)==month } }.sumOf { it.amount } } }
+    }
 }
 
 @Composable
