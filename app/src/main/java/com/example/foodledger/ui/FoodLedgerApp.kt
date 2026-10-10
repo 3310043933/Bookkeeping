@@ -67,7 +67,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     val todayStart = remember { startOfToday() }
     val activeEntries = state.entries.filter { it.deletedAt == 0L }
-    val todayEntries = activeEntries.filter { it.createdAt >= todayStart }
+    val todayEntries = activeEntries.filter { it.transactionDate >= todayStart && it.transactionDate < todayStart + 86_400_000L }
     val todayTotal = todayEntries.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
 
     ModalNavigationDrawer(
@@ -134,7 +134,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
             onDismiss = { showAdd = false; editingEntry=null; vm.setImages(emptyList()); vm.consumeRecognition() },
             onImages = vm::setImages,
             onRemoveImage = vm::removeImage,
-            onRecognize = vm::recognizeImages,
+            onRecognize = { vm.recognizeImages() },
+            onBackgroundRecognize = { type -> vm.recognizeImages(autoSave = true, transactionType = type); editingEntry = null; showAdd = false },
             onSelectRecognized = vm::selectRecognizedResult,
             onSaveRecognized = { results, type -> vm.saveRecognizedResults(results, type); vm.consumeRecognition(); editingEntry=null; showAdd=false },
             onSave = { meal, amount, date, primary, secondary, type, note ->
@@ -259,7 +260,7 @@ private fun RecycleBinContent(entries: List<LedgerEntry>, onRestore: (Long) -> U
 }
 
 @Composable private fun StatisticsView(entries:List<LedgerEntry>,modifier:Modifier=Modifier){
- var days by remember{mutableIntStateOf(7)};val since=System.currentTimeMillis()-days*86400000L;val list=entries.filter{it.createdAt>=since};val expense=list.filter{it.transactionType=="EXPENSE"}.sumOf{it.amount};val income=list.filter{it.transactionType=="INCOME"}.sumOf{it.amount};
+ var days by remember{mutableIntStateOf(7)};val since=startOfToday()-(days-1)*86400000L;val list=entries.filter{it.transactionDate>=since};val expense=list.filter{it.transactionType=="EXPENSE"}.sumOf{it.amount};val income=list.filter{it.transactionType=="INCOME"}.sumOf{it.amount};
  LazyColumn(modifier,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
   item{Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){FilterChip(days==7,{days=7},{Text("本周")});FilterChip(days==30,{days=30},{Text("本月")});FilterChip(days==365,{days=365},{Text("本年")})}}
   item{Card{Row(Modifier.fillMaxWidth().padding(20.dp),horizontalArrangement=Arrangement.SpaceBetween){Column{Text("收入");Text("+¥%.2f".format(income),color=Color(0xFF2E7D32),fontWeight=FontWeight.Bold)};Column{Text("消费");Text("-¥%.2f".format(expense),color=MaterialTheme.colorScheme.error,fontWeight=FontWeight.Bold)};Column{Text("结余");Text("¥%.2f".format(income-expense),fontWeight=FontWeight.Bold)}}}}
@@ -453,7 +454,7 @@ private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(entry.meal, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${entry.primaryCategory} / ${entry.secondaryCategory} · ${formatTime(entry.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                Text("${entry.primaryCategory} / ${entry.secondaryCategory} · ${formatDate(entry.transactionDate)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                 if (entry.note.isNotBlank()) Text(entry.note, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 if (entry.imageUris.isNotEmpty()) Text("${entry.imageUris.size} 张图片", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
@@ -471,6 +472,7 @@ private fun AddEntrySheet(
     onImages: (List<Uri>) -> Unit,
     onRemoveImage: (Uri) -> Unit,
     onRecognize: () -> Unit,
+    onBackgroundRecognize: (String) -> Unit,
     onSelectRecognized: (RecognitionResult) -> Unit,
     onSaveRecognized: (List<RecognitionResult>, String) -> Unit,
     onSave: (String, Double, String, String, String, String, String) -> Unit
@@ -486,6 +488,8 @@ private fun AddEntrySheet(
     var error by remember { mutableStateOf<String?>(null) }
     var previewUri by remember { mutableStateOf<Uri?>(null) }
     var selectedResultIndexes by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = existing?.transactionDate ?: System.currentTimeMillis())
 
     LaunchedEffect(state.recognizedResults) {
         selectedResultIndexes = state.recognizedResults.indices.toSet()
@@ -527,7 +531,17 @@ private fun AddEntrySheet(
                     Modifier.fillMaxWidth(), label = { Text(if (type == "INCOME") "收入金额" else "消费金额") }, prefix = { Text("¥ ") }, singleLine = true
                 )
             }
-            item { OutlinedTextField(date,{date=it},Modifier.fillMaxWidth(),label={Text("日期（yyyy-MM-dd）")},singleLine=true) }
+            item {
+                OutlinedTextField(
+                    value = date,
+                    onValueChange = {},
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("日期") },
+                    readOnly = true,
+                    singleLine = true,
+                    trailingIcon = { IconButton({ showDatePicker = true }) { Icon(Icons.Default.CalendarMonth, "选择日期") } }
+                )
+            }
             item {
                 Text("一级分类", style = MaterialTheme.typography.labelLarge)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -571,11 +585,18 @@ private fun AddEntrySheet(
                     }
                 }
                 item {
-                    Button(onClick = onRecognize, enabled = !state.recognizing, modifier = Modifier.fillMaxWidth()) {
-                        if (state.recognizing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                        else Icon(Icons.Default.AutoAwesome, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (state.recognizing) "正在识别…" else "使用 ${state.selectedProvider.displayName} 识别")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = onRecognize, enabled = !state.recognizing, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+                            if (state.recognizing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            else Icon(Icons.Default.AutoAwesome, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (state.recognizing) "识别中…" else "${state.selectedProvider.displayName} 识别", maxLines = 1)
+                        }
+                        FilledTonalButton(onClick = { onBackgroundRecognize(type) }, enabled = !state.recognizing, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+                            Icon(Icons.Default.CloudUpload, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("后台识别\n自动保存", maxLines = 2)
+                        }
                     }
                 }
             }
@@ -642,6 +663,18 @@ private fun AddEntrySheet(
         }
       }
     }
+    if (showDatePicker) {
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { date = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(it)) }
+                    showDatePicker = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton({ showDatePicker = false }) { Text("取消") } }
+        ) { DatePicker(state = datePickerState, title = { Text("选择记账日期", Modifier.padding(24.dp, 16.dp)) }) }
+    }
     previewUri?.let { uri ->
         androidx.compose.ui.window.Dialog(onDismissRequest = { previewUri = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -659,3 +692,4 @@ private fun startOfToday(): Long = Calendar.getInstance().apply {
 }.timeInMillis
 
 private fun formatTime(time: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(time))
+private fun formatDate(time: Long): String = SimpleDateFormat("MM-dd", Locale.CHINA).format(Date(time))

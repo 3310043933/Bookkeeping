@@ -60,7 +60,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(selectedImages = _state.value.selectedImages - uri)
     }
 
-    fun recognizeImages() {
+    fun recognizeImages(autoSave: Boolean = false, transactionType: String = "EXPENSE") {
         val images = _state.value.selectedImages
         if (images.isEmpty() || _state.value.recognizing) return
         viewModelScope.launch {
@@ -87,6 +87,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         response = result.rawResponse, error = "", durationMs = System.currentTimeMillis() - started
                     ))
                 )
+                if (autoSave) {
+                    saveRecognizedResults(results, transactionType)
+                    consumeRecognition()
+                }
             }.onFailure { error ->
                 _state.value = _state.value.copy(
                     recognizing = false,
