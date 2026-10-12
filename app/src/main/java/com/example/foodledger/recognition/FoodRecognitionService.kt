@@ -2,6 +2,7 @@ package com.example.foodledger.recognition
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -101,10 +103,11 @@ class FoodRecognitionService(private val context: Context) {
     @Suppress("DEPRECATION")
     private fun encodeImage(uri: Uri): String {
         val original = if (Build.VERSION.SDK_INT >= 28) {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, _, _ ->
+            val source = if (uri.scheme == "file") ImageDecoder.createSource(File(requireNotNull(uri.path))) else ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
-        } else MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+        } else if (uri.scheme == "file") BitmapFactory.decodeFile(requireNotNull(uri.path)) else MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
         val ratio = minOf(1f, 1280f / maxOf(original.width, original.height))
         val bitmap = if (ratio < 1f) Bitmap.createScaledBitmap(
             original, (original.width * ratio).toInt(), (original.height * ratio).toInt(), true

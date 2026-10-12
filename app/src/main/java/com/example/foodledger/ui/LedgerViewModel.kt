@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
 
 data class LedgerUiState(
     val entries: List<LedgerEntry> = emptyList(),
@@ -38,13 +40,16 @@ data class LedgerUiState(
 )
 
 class LedgerViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application
     private val repository = LedgerRepository(application)
     private val categoryRepository = CategoryRepository(application)
     private val settings = ModelSettingsRepository(application)
     private val requestLogRepository = RequestLogRepository(application)
     private val recognition = FoodRecognitionService(application)
+    private val imageDirectory = File(application.filesDir, "ledger_images").apply { mkdirs() }
+    private val initialEntries = migrateEntryImages(repository.load())
     private val _state = MutableStateFlow(LedgerUiState(
-        entries = repository.load(),
+        entries = initialEntries,
         selectedProvider = settings.selectedProvider(),
         providerKeys = ModelProvider.entries.associateWith(settings::getKey),
         recognitionPrompt = settings.recognitionPrompt(),
@@ -53,7 +58,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     val state: StateFlow<LedgerUiState> = _state.asStateFlow()
 
     fun setImages(images: List<Uri>) {
-        _state.value = _state.value.copy(selectedImages = images)
+        _state.value = _state.value.copy(selectedImages = images.map(::persistImage).distinct())
     }
 
     fun removeImage(uri: Uri) {
@@ -203,8 +208,45 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun permanentlyDelete(id: Long) {
+        val removed = _state.value.entries.firstOrNull { it.id == id }
         val updated = _state.value.entries.filterNot { it.id == id }
         repository.save(updated)
         _state.value = _state.value.copy(entries = updated)
+        val stillUsed = updated.flatMap { it.imageUris }.toSet()
+        removed?.imageUris?.filterNot { it in stillUsed }?.forEach(::deleteInternalImage)
+    }
+
+    private fun persistImage(uri: Uri): Uri {
+        if (uri.scheme == "file" && uri.path?.let { File(it).absolutePath.startsWith(imageDirectory.absolutePath) } == true) return uri
+        return runCatching {
+            val extension = when (app.contentResolver.getType(uri)) {
+                "image/png" -> ".png"
+                "image/webp" -> ".webp"
+                else -> ".jpg"
+            }
+            val target = File(imageDirectory, "${UUID.randomUUID()}$extension")
+            app.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "无法读取图片" }
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+            Uri.fromFile(target)
+        }.getOrElse { uri }
+    }
+
+    private fun migrateEntryImages(entries: List<LedgerEntry>): List<LedgerEntry> {
+        val migratedCache = mutableMapOf<String, String>()
+        val migrated = entries.map { entry ->
+            entry.copy(imageUris = entry.imageUris.map { source -> migratedCache.getOrPut(source) { persistImage(Uri.parse(source)).toString() } })
+        }
+        if (migrated != entries) repository.save(migrated)
+        return migrated
+    }
+
+    private fun deleteInternalImage(value: String) {
+        runCatching {
+            val uri = Uri.parse(value)
+            val file = uri.path?.let(::File) ?: return
+            if (uri.scheme == "file" && file.absolutePath.startsWith(imageDirectory.absolutePath)) file.delete()
+        }
     }
 }
