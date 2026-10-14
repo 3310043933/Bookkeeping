@@ -112,17 +112,20 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                 ExtendedFloatingActionButton(onClick = { showAdd = true }, icon = { Icon(Icons.Default.Add, "记一笔") }, text = { Text("记一笔", fontWeight = FontWeight.SemiBold) })
             }
         ) { padding ->
-            Column(Modifier.padding(padding).fillMaxSize()) {
-                SummaryCard(todayTotal, todayEntries.size)
-                val shown = if (tab == 0) todayEntries else activeEntries
-                AnimatedContent(
-                    targetState = tab,
-                    modifier = Modifier.weight(1f),
-                    transitionSpec = { (fadeIn(tween(220)) + slideInHorizontally { it / 10 }).togetherWith(fadeOut(tween(150)) + slideOutHorizontally { -it / 10 }) },
-                    label = "主页切换"
-                ) { selectedTab ->
-                    if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize())
+            Box(Modifier.padding(padding).fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    SummaryCard(todayTotal, todayEntries.size)
+                    val shown = if (tab == 0) todayEntries else activeEntries
+                    AnimatedContent(
+                        targetState = tab,
+                        modifier = Modifier.weight(1f),
+                        transitionSpec = { (fadeIn(tween(220)) + slideInHorizontally { it / 10 }).togetherWith(fadeOut(tween(150)) + slideOutHorizontally { -it / 10 }) },
+                        label = "主页切换"
+                    ) { selectedTab ->
+                        if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize())
+                    }
                 }
+                BackgroundRecognitionQueue(state.backgroundJobs, vm::retryBackgroundJob, vm::removeBackgroundJob, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp))
             }
         }
     }
@@ -135,7 +138,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
             onImages = vm::setImages,
             onRemoveImage = vm::removeImage,
             onRecognize = { vm.recognizeImages() },
-            onBackgroundRecognize = { type -> vm.recognizeImages(autoSave = true, transactionType = type); editingEntry = null; showAdd = false },
+            onBackgroundRecognize = { type -> vm.enqueueBackgroundRecognition(type); editingEntry = null; showAdd = false },
             onSelectRecognized = vm::selectRecognizedResult,
             onSaveRecognized = { results, type -> vm.saveRecognizedResults(results, type); vm.consumeRecognition(); editingEntry=null; showAdd=false },
             onSave = { meal, amount, date, primary, secondary, type, note ->
@@ -145,6 +148,43 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                 showAdd = false
             }
         )
+    }
+}
+
+@Composable
+private fun BackgroundRecognitionQueue(
+    jobs: List<BackgroundRecognitionJob>,
+    onRetry: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(jobs.isNotEmpty(), modifier = modifier, enter = fadeIn() + slideInHorizontally { -it }, exit = fadeOut() + slideOutHorizontally { -it }) {
+        Card(Modifier.widthIn(max = 292.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .97f)), elevation = CardDefaults.cardElevation(8.dp)) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CloudQueue, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(7.dp)); Text("后台识别队列", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.weight(1f)); Badge { Text(jobs.size.toString()) }
+                }
+                jobs.takeLast(4).forEach { job ->
+                    Surface(color = when(job.status) { BackgroundJobStatus.FAILED -> MaterialTheme.colorScheme.errorContainer; BackgroundJobStatus.SUCCESS -> Color(0xFFE1F3DF); else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha=.55f) }, shape = RoundedCornerShape(12.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(start=10.dp, top=7.dp, bottom=7.dp, end=4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            when (job.status) {
+                                BackgroundJobStatus.RUNNING -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                BackgroundJobStatus.QUEUED -> Icon(Icons.Default.Schedule, null, Modifier.size(18.dp))
+                                BackgroundJobStatus.SUCCESS -> Icon(Icons.Default.CheckCircle, null, Modifier.size(18.dp), tint = Color(0xFF2E7D32))
+                                BackgroundJobStatus.FAILED -> Icon(Icons.Default.Error, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) { Text(job.provider.displayName, style = MaterialTheme.typography.labelMedium); Text(job.message, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            if (job.status == BackgroundJobStatus.FAILED) IconButton({ onRetry(job.id) }, Modifier.size(36.dp)) { Icon(Icons.Default.Refresh, "重新请求", Modifier.size(19.dp)) }
+                            if (job.status != BackgroundJobStatus.RUNNING) IconButton({ onRemove(job.id) }, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "删除任务", Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+                if (jobs.size > 4) Text("另有 ${jobs.size - 4} 个任务", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+            }
+        }
     }
 }
 

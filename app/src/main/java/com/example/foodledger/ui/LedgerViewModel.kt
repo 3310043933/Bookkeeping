@@ -36,7 +36,20 @@ data class LedgerUiState(
     val providerKeys: Map<ModelProvider, String> = emptyMap(),
     val recognitionPrompt: String = ModelSettingsRepository.DEFAULT_PROMPT,
     val requestLogs: List<ModelRequestLog> = emptyList(),
-    val categories: Map<String, List<String>> = emptyMap()
+    val categories: Map<String, List<String>> = emptyMap(),
+    val backgroundJobs: List<BackgroundRecognitionJob> = emptyList()
+)
+
+enum class BackgroundJobStatus { QUEUED, RUNNING, SUCCESS, FAILED }
+
+data class BackgroundRecognitionJob(
+    val id: String = UUID.randomUUID().toString(),
+    val imageUris: List<String>,
+    val transactionType: String,
+    val provider: ModelProvider,
+    val status: BackgroundJobStatus = BackgroundJobStatus.QUEUED,
+    val message: String = "等待识别",
+    val resultCount: Int = 0
 )
 
 class LedgerViewModel(application: Application) : AndroidViewModel(application) {
@@ -56,6 +69,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         requestLogs = requestLogRepository.load(), categories = categoryRepository.load()
     ))
     val state: StateFlow<LedgerUiState> = _state.asStateFlow()
+    private var backgroundProcessorRunning = false
 
     fun setImages(images: List<Uri>) {
         _state.value = _state.value.copy(selectedImages = images.map(::persistImage).distinct())
@@ -110,6 +124,75 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun enqueueBackgroundRecognition(transactionType: String) {
+        val current = _state.value
+        if (current.selectedImages.isEmpty()) return
+        val job = BackgroundRecognitionJob(
+            imageUris = current.selectedImages.map(Uri::toString),
+            transactionType = transactionType,
+            provider = current.selectedProvider
+        )
+        _state.value = current.copy(selectedImages = emptyList(), backgroundJobs = current.backgroundJobs + job)
+        processBackgroundQueue()
+    }
+
+    fun retryBackgroundJob(id: String) {
+        _state.value = _state.value.copy(backgroundJobs = _state.value.backgroundJobs.map {
+            if (it.id == id && it.status == BackgroundJobStatus.FAILED) it.copy(status = BackgroundJobStatus.QUEUED, message = "等待重试") else it
+        })
+        processBackgroundQueue()
+    }
+
+    fun removeBackgroundJob(id: String) {
+        _state.value = _state.value.copy(backgroundJobs = _state.value.backgroundJobs.filterNot { it.id == id && it.status != BackgroundJobStatus.RUNNING })
+    }
+
+    private fun processBackgroundQueue() {
+        if (backgroundProcessorRunning) return
+        backgroundProcessorRunning = true
+        viewModelScope.launch {
+            while (true) {
+                val job = _state.value.backgroundJobs.firstOrNull { it.status == BackgroundJobStatus.QUEUED } ?: break
+                updateBackgroundJob(job.id) { it.copy(status = BackgroundJobStatus.RUNNING, message = "正在识别 ${it.imageUris.size} 张图片") }
+                val started = System.currentTimeMillis()
+                val prompt = _state.value.recognitionPrompt
+                val categories = _state.value.categories
+                val result = runCatching {
+                    recognition.recognize(job.imageUris.map(Uri::parse), job.provider, _state.value.providerKeys[job.provider].orEmpty(), prompt, categories)
+                        .also { require(it.isNotEmpty()) { "模型没有返回有效记录" } }
+                }
+                result.onSuccess { results ->
+                    val first = results.firstOrNull() ?: error("模型没有返回有效记录")
+                    val logs = requestLogRepository.add(ModelRequestLog(
+                        id = started, timestamp = started, provider = job.provider.displayName,
+                        model = job.provider.modelName, imageCount = job.imageUris.size,
+                        prompt = FoodRecognitionService.buildPrompt(prompt, categories), response = first.rawResponse,
+                        error = "", durationMs = System.currentTimeMillis() - started
+                    ))
+                    _state.value = _state.value.copy(requestLogs = logs)
+                    saveRecognizedResultsWithImages(results, job.transactionType, job.imageUris, clearSelection = false)
+                    updateBackgroundJob(job.id) { it.copy(status = BackgroundJobStatus.SUCCESS, message = "已自动保存 ${results.size} 条", resultCount = results.size) }
+                }.onFailure { error ->
+                    val message = error.message ?: "识别失败，请检查网络和 Key"
+                    val logs = requestLogRepository.add(ModelRequestLog(
+                        id = started, timestamp = started, provider = job.provider.displayName,
+                        model = job.provider.modelName, imageCount = job.imageUris.size,
+                        prompt = FoodRecognitionService.buildPrompt(prompt, categories), response = "",
+                        error = message, durationMs = System.currentTimeMillis() - started
+                    ))
+                    _state.value = _state.value.copy(requestLogs = logs)
+                    updateBackgroundJob(job.id) { it.copy(status = BackgroundJobStatus.FAILED, message = message) }
+                }
+            }
+            backgroundProcessorRunning = false
+            if (_state.value.backgroundJobs.any { it.status == BackgroundJobStatus.QUEUED }) processBackgroundQueue()
+        }
+    }
+
+    private fun updateBackgroundJob(id: String, update: (BackgroundRecognitionJob) -> BackgroundRecognitionJob) {
+        _state.value = _state.value.copy(backgroundJobs = _state.value.backgroundJobs.map { if (it.id == id) update(it) else it })
+    }
+
     fun selectProvider(provider: ModelProvider) {
         settings.select(provider)
         _state.value = _state.value.copy(selectedProvider = provider)
@@ -155,11 +238,14 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveRecognizedResults(results: List<RecognitionResult>, type: String) {
-        val current = _state.value
+        saveRecognizedResultsWithImages(results, type, _state.value.selectedImages.map(Uri::toString), clearSelection = true)
+    }
+
+    private fun saveRecognizedResultsWithImages(results: List<RecognitionResult>, type: String, images: List<String>, clearSelection: Boolean) {
         if (results.isEmpty()) return
+        val current = _state.value
         val now = System.currentTimeMillis()
         val formatter = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA)
-        val images = current.selectedImages.map(Uri::toString)
         val added = results.mapIndexed { index, result ->
             LedgerEntry(
                 id = now + index, createdAt = now + index,
@@ -172,7 +258,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val updated = added + current.entries
         repository.save(updated)
-        _state.value = current.copy(entries = updated, selectedImages = emptyList(), recognizedResults = emptyList())
+        _state.value = current.copy(entries = updated, selectedImages = if (clearSelection) emptyList() else current.selectedImages, recognizedResults = if (clearSelection) emptyList() else current.recognizedResults)
     }
 
     fun saveEntry(existing: LedgerEntry?, meal: String, amount: Double, date: String, primary: String, secondary: String, type: String, note: String) {
