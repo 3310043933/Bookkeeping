@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.example.foodledger.data.LedgerEntry
+import com.example.foodledger.data.RecurringRule
 import com.example.foodledger.recognition.ModelProvider
 import com.example.foodledger.recognition.RecognitionResult
 import com.example.foodledger.recognition.FoodRecognitionService
@@ -85,6 +86,9 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                     onDeleteSecondary = vm::deleteSecondaryCategory
                     ,onRestore = vm::restore
                     ,onPermanentlyDelete = vm::permanentlyDelete
+                    ,onAddRecurringRule = vm::addRecurringRule
+                    ,onToggleRecurringRule = vm::toggleRecurringRule
+                    ,onDeleteRecurringRule = vm::deleteRecurringRule
                 )
             }
         }
@@ -199,7 +203,10 @@ private fun AppDrawer(
     onDeletePrimary: (String) -> Unit,
     onDeleteSecondary: (String,String) -> Unit,
     onRestore: (Long) -> Unit,
-    onPermanentlyDelete: (Long) -> Unit
+    onPermanentlyDelete: (Long) -> Unit,
+    onAddRecurringRule: (String, Double, String, String, String, String, Int) -> Unit,
+    onToggleRecurringRule: (Long, Boolean) -> Unit,
+    onDeleteRecurringRule: (Long) -> Unit
 ) {
     var section by remember { mutableIntStateOf(-1) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -225,11 +232,15 @@ private fun AppDrawer(
             onClick = { section = 2 }, icon = { Icon(Icons.Default.EditNote, null) }, modifier = Modifier.padding(horizontal = 12.dp)
         )
         NavigationDrawerItem(
+            label = { Text("自动记账") }, selected = section == 5,
+            onClick = { section = 5 }, icon = { Icon(Icons.Default.EventRepeat, null) }, modifier = Modifier.padding(horizontal = 12.dp)
+        )
+        NavigationDrawerItem(
             label = { Text("回收站") }, selected = section == 4,
             onClick = { section = 4 }, icon = { BadgedBox(badge = { if (state.entries.any { it.deletedAt > 0L }) Badge { Text(state.entries.count { it.deletedAt > 0L }.toString()) } }) { Icon(Icons.Default.DeleteOutline, null) } }, modifier = Modifier.padding(horizontal = 12.dp)
         )
       } else {
-        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(8.dp)){IconButton({section=-1}){Icon(Icons.Default.ArrowBack,"返回设置菜单")};Text(when(section){0->"模型 Key 设置";1->"模型请求记录";2->"识别指令设置";3->"分类管理";else->"回收站"},style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
+        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(8.dp)){IconButton({section=-1}){Icon(Icons.Default.ArrowBack,"返回设置菜单")};Text(when(section){0->"模型 Key 设置";1->"模型请求记录";2->"识别指令设置";3->"分类管理";4->"回收站";else->"自动记账"},style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
         HorizontalDivider()
         Box(Modifier.weight(1f)) {
             when (section) {
@@ -237,10 +248,71 @@ private fun AppDrawer(
                 1 -> RequestLogsContent(state, onClearLogs)
                 2 -> PromptSettingsContent(state.recognitionPrompt, state.categories, onSavePrompt)
                 3 -> CategorySettingsContent(state, onAddCategory, onDeletePrimary, onDeleteSecondary)
-                else -> RecycleBinContent(state.entries.filter { it.deletedAt > 0L }, onRestore, onPermanentlyDelete)
+                4 -> RecycleBinContent(state.entries.filter { it.deletedAt > 0L }, onRestore, onPermanentlyDelete)
+                else -> RecurringRulesContent(state, onAddRecurringRule, onToggleRecurringRule, onDeleteRecurringRule)
             }
         }
       }
+    }
+}
+
+@Composable
+private fun RecurringRulesContent(
+    state: LedgerUiState,
+    onAdd: (String, Double, String, String, String, String, Int) -> Unit,
+    onToggle: (Long, Boolean) -> Unit,
+    onDelete: (Long) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf("EXPENSE") }
+    var schedule by remember { mutableStateOf("MONTHLY") }
+    var dayText by remember { mutableStateOf("5") }
+    var primary by remember(state.categories) { mutableStateOf(state.categories.keys.firstOrNull().orEmpty()) }
+    var secondary by remember(primary, state.categories) { mutableStateOf(state.categories[primary]?.firstOrNull().orEmpty()) }
+    var error by remember { mutableStateOf("") }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha=.45f))) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("新建自动记账规则", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FilterChip(type=="EXPENSE", {type="EXPENSE"}, {Text("消费 -")}); FilterChip(type=="INCOME", {type="INCOME"}, {Text("收入 +")}) }
+                    OutlinedTextField(title, { title=it; error="" }, Modifier.fillMaxWidth(), label={Text(if(type=="INCOME") "收入名称" else "消费名称")}, singleLine=true)
+                    OutlinedTextField(amount, { amount=it.filter { ch -> ch.isDigit() || ch=='.' }; error="" }, Modifier.fillMaxWidth(), label={Text("固定金额")}, prefix={Text("¥ ")}, singleLine=true)
+                    Text("执行频率", style=MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        listOf("DAILY" to "每天", "WEEKDAYS" to "工作日", "MONTHLY" to "每月").forEach { (value,label) -> FilterChip(schedule==value,{schedule=value},{Text(label)}) }
+                    }
+                    AnimatedVisibility(schedule=="MONTHLY") { OutlinedTextField(dayText,{dayText=it.filter(Char::isDigit).take(2)},Modifier.fillMaxWidth(),label={Text("每月几号（1-31）")},singleLine=true) }
+                    Text("一级分类", style=MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(state.categories.keys.toList()){item->FilterChip(primary==item,{primary=item;secondary=state.categories[item]?.firstOrNull().orEmpty()},{Text(item)})}}
+                    Text("二级分类", style=MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){items(state.categories[primary].orEmpty()){item->FilterChip(secondary==item,{secondary=item},{Text(item)})}}
+                    if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    Button({
+                        val value=amount.toDoubleOrNull();val day=dayText.toIntOrNull()
+                        when { title.isBlank()->error="请填写名称";value==null||value<0->error="请输入正确金额";schedule=="MONTHLY"&&(day==null||day !in 1..31)->error="日期请输入1到31";else->{onAdd(title,value,type,primary,secondary,schedule,day?:1);title="";amount="";error=""} }
+                    },Modifier.fillMaxWidth()){Icon(Icons.Default.Add,null);Spacer(Modifier.width(6.dp));Text("添加自动记账")}
+                }
+            }
+        }
+        item { Text("已有规则", style=MaterialTheme.typography.titleMedium) }
+        if(state.recurringRules.isEmpty()) item { Text("暂无自动记账规则",color=MaterialTheme.colorScheme.secondary) }
+        items(state.recurringRules,key={it.id}) { rule -> RecurringRuleCard(rule,onToggle,onDelete) }
+        item { Text("系统每天在后台检查一次；如受省电策略延迟，下一次打开应用时会自动补记且不会重复。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary) }
+    }
+}
+
+@Composable
+private fun RecurringRuleCard(rule: RecurringRule, onToggle: (Long, Boolean) -> Unit, onDelete: (Long) -> Unit) {
+    val frequency = when(rule.schedule){"DAILY"->"每天";"WEEKDAYS"->"工作日";else->"每月${rule.dayOfMonth}号"}
+    Card(colors=CardDefaults.cardColors(containerColor=if(rule.enabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.25f))){
+        Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+            Box(Modifier.size(42.dp).background(MaterialTheme.colorScheme.primaryContainer,RoundedCornerShape(13.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.EventRepeat,null,tint=MaterialTheme.colorScheme.primary)}
+            Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)){Text(rule.title,fontWeight=FontWeight.SemiBold);Text("$frequency · ${rule.primaryCategory}/${rule.secondaryCategory}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary);Text("${if(rule.transactionType=="INCOME") "+" else "-"}¥%.2f".format(rule.amount),fontWeight=FontWeight.Bold,color=if(rule.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary)}
+            Switch(rule.enabled,{onToggle(rule.id,it)});IconButton({onDelete(rule.id)}){Icon(Icons.Default.DeleteOutline,"删除规则",tint=MaterialTheme.colorScheme.error)}
+        }
     }
 }
 

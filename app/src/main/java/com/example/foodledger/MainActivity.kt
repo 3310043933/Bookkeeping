@@ -9,6 +9,7 @@ import com.example.foodledger.ui.theme.FoodLedgerTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        RecurringAlarmReceiver.schedule(this)
         setContent { FoodLedgerTheme { FoodLedgerApp() } }
     }
 }

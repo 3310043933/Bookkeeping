@@ -7,6 +7,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.foodledger.data.LedgerEntry
 import com.example.foodledger.data.LedgerRepository
 import com.example.foodledger.data.CategoryRepository
+import com.example.foodledger.data.RecurringRule
+import com.example.foodledger.data.RecurringRuleEngine
+import com.example.foodledger.data.RecurringRuleRepository
 import com.example.foodledger.recognition.FoodRecognitionService
 import com.example.foodledger.recognition.ModelProvider
 import com.example.foodledger.recognition.ModelRequestLog
@@ -37,7 +40,8 @@ data class LedgerUiState(
     val recognitionPrompt: String = ModelSettingsRepository.DEFAULT_PROMPT,
     val requestLogs: List<ModelRequestLog> = emptyList(),
     val categories: Map<String, List<String>> = emptyMap(),
-    val backgroundJobs: List<BackgroundRecognitionJob> = emptyList()
+    val backgroundJobs: List<BackgroundRecognitionJob> = emptyList(),
+    val recurringRules: List<RecurringRule> = emptyList()
 )
 
 enum class BackgroundJobStatus { QUEUED, RUNNING, SUCCESS, FAILED }
@@ -59,14 +63,16 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val settings = ModelSettingsRepository(application)
     private val requestLogRepository = RequestLogRepository(application)
     private val recognition = FoodRecognitionService(application)
+    private val recurringRuleRepository = RecurringRuleRepository(application)
+    private val recurringRuleEngine = RecurringRuleEngine(application)
     private val imageDirectory = File(application.filesDir, "ledger_images").apply { mkdirs() }
-    private val initialEntries = migrateEntryImages(repository.load())
+    private val initialEntries = run { recurringRuleEngine.applyDueRules(); migrateEntryImages(repository.load()) }
     private val _state = MutableStateFlow(LedgerUiState(
         entries = initialEntries,
         selectedProvider = settings.selectedProvider(),
         providerKeys = ModelProvider.entries.associateWith(settings::getKey),
         recognitionPrompt = settings.recognitionPrompt(),
-        requestLogs = requestLogRepository.load(), categories = categoryRepository.load()
+        requestLogs = requestLogRepository.load(), categories = categoryRepository.load(), recurringRules = recurringRuleRepository.load()
     ))
     val state: StateFlow<LedgerUiState> = _state.asStateFlow()
     private var backgroundProcessorRunning = false
@@ -280,6 +286,38 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun addCategory(primary: String, secondary: String) { if(primary.isBlank()||secondary.isBlank())return; val m=_state.value.categories.toMutableMap(); m[primary]=(m[primary].orEmpty()+secondary).distinct(); categoryRepository.save(m); _state.value=_state.value.copy(categories=m) }
     fun deletePrimaryCategory(primary: String) { val m=_state.value.categories.toMutableMap(); m.remove(primary); categoryRepository.save(m); _state.value=_state.value.copy(categories=m) }
     fun deleteSecondaryCategory(primary: String, secondary: String) { val m=_state.value.categories.toMutableMap(); m[primary]=m[primary].orEmpty().filterNot{it==secondary}; categoryRepository.save(m); _state.value=_state.value.copy(categories=m) }
+
+    fun addRecurringRule(title: String, amount: Double, type: String, primary: String, secondary: String, schedule: String, dayOfMonth: Int) {
+        if (title.isBlank() || amount < 0) return
+        val yesterday = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_MONTH, -1) }
+        val rule = RecurringRule(
+            title = title.trim(), amount = amount, transactionType = type,
+            primaryCategory = primary, secondaryCategory = secondary,
+            schedule = schedule, dayOfMonth = dayOfMonth.coerceIn(1, 31),
+            lastProcessedDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA).format(yesterday.time)
+        )
+        val updated = _state.value.recurringRules + rule
+        recurringRuleRepository.save(updated)
+        _state.value = _state.value.copy(recurringRules = updated)
+        refreshRecurringEntries()
+    }
+
+    fun toggleRecurringRule(id: Long, enabled: Boolean) {
+        val updated = _state.value.recurringRules.map { if (it.id == id) it.copy(enabled = enabled) else it }
+        recurringRuleRepository.save(updated)
+        _state.value = _state.value.copy(recurringRules = updated)
+    }
+
+    fun deleteRecurringRule(id: Long) {
+        val updated = _state.value.recurringRules.filterNot { it.id == id }
+        recurringRuleRepository.save(updated)
+        _state.value = _state.value.copy(recurringRules = updated)
+    }
+
+    private fun refreshRecurringEntries() {
+        recurringRuleEngine.applyDueRules()
+        _state.value = _state.value.copy(entries = migrateEntryImages(repository.load()), recurringRules = recurringRuleRepository.load())
+    }
 
     fun delete(id: Long) {
         val updated = _state.value.entries.map { if (it.id == id) it.copy(deletedAt = System.currentTimeMillis()) else it }
