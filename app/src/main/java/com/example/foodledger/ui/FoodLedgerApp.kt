@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
     var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
     var tab by remember { mutableIntStateOf(0) }
     var sortByEventDate by remember { mutableStateOf(false) }
+    var categoryFilter by remember { mutableStateOf<String?>(null) }
+    var showCategoryFilter by remember { mutableStateOf(false) }
     var showBackgroundJobs by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -123,9 +127,18 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
             Box(Modifier.padding(padding).fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
                     SummaryCard(todayTotal, todayEntries.size)
-                    val shown = if (tab == 0) todayEntries else if (sortByEventDate) activeEntries.sortedByDescending { it.transactionDate } else activeEntries.sortedByDescending { it.createdAt }
+                    val sortedEntries = if (sortByEventDate) activeEntries.sortedByDescending { it.transactionDate } else activeEntries.sortedByDescending { it.createdAt }
+                    val shown = if (tab == 0) todayEntries else sortedEntries.filter { categoryFilter == null || it.primaryCategory == categoryFilter }
                     if (tab == 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        Box {
+                            AssistChip(onClick = { showCategoryFilter = true }, label = { Text(categoryFilter ?: "全部分类") }, leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) })
+                            DropdownMenu(showCategoryFilter, { showCategoryFilter = false }) {
+                                DropdownMenuItem({ Text("全部分类") }, { categoryFilter = null; showCategoryFilter = false })
+                                state.categories.keys.forEach { category -> DropdownMenuItem({ Text(category) }, { categoryFilter = category; showCategoryFilter = false }) }
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
                         AssistChip(onClick = { sortByEventDate = !sortByEventDate }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
                     }
                     AnimatedContent(
@@ -382,15 +395,24 @@ private fun RecycleBinContent(entries: List<LedgerEntry>, onRestore: (Long) -> U
 private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modifier) {
     var range by remember { mutableIntStateOf(1) }
     var chartType by remember { mutableIntStateOf(0) }
+    var includeIncome by remember { mutableStateOf(true) }
+    var includeExpense by remember { mutableStateOf(true) }
     val now = remember { Calendar.getInstance() }
     var calendarYear by remember { mutableIntStateOf(now.get(Calendar.YEAR)) }
     var calendarMonth by remember { mutableIntStateOf(now.get(Calendar.MONTH)) }
     val bounds = remember(range) { statisticsBounds(range) }
-    val list = entries.filter { it.transactionDate in bounds.first until bounds.second }
+    val selectedEntries = entries.filter { (includeIncome && it.transactionType == "INCOME") || (includeExpense && it.transactionType == "EXPENSE") }
+    val list = selectedEntries.filter { it.transactionDate in bounds.first until bounds.second }
     val expense = list.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
     val income = list.filter { it.transactionType == "INCOME" }.sumOf { it.amount }
 
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(includeIncome, { if (includeExpense || !includeIncome) includeIncome = !includeIncome }, { Text("收入") }, leadingIcon = { if(includeIncome) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
+                FilterChip(includeExpense, { if (includeIncome || !includeExpense) includeExpense = !includeExpense }, { Text("支出") }, leadingIcon = { if(includeExpense) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
+            }
+        }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("日趋势", "月趋势", "年趋势").forEachIndexed { index, label ->
@@ -401,8 +423,8 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .48f))) {
                 Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    StatisticAmount("收入", "+¥%.2f".format(income), Color(0xFF2E7D32))
-                    StatisticAmount("消费", "-¥%.2f".format(expense), MaterialTheme.colorScheme.primary)
+                    if(includeIncome) StatisticAmount("收入", "+¥%.2f".format(income), Color(0xFF2E7D32))
+                    if(includeExpense) StatisticAmount("支出", "-¥%.2f".format(expense), MaterialTheme.colorScheme.primary)
                     StatisticAmount("结余", "¥%.2f".format(income - expense), MaterialTheme.colorScheme.onSurface)
                 }
             }
@@ -411,7 +433,7 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("消费图表", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        Text("收支图表", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         SingleChoiceSegmentedButtonRow {
                             SegmentedButton(chartType == 0, { chartType = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("柱状") }
                             SegmentedButton(chartType == 1, { chartType = 1 }, shape = SegmentedButtonDefaults.itemShape(1, 2), icon = {}) { Text("日历") }
@@ -419,8 +441,8 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
                     }
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(chartType, label = "图表切换") { type ->
-                        if (type == 0) SpendingBarChart(entries, range) else SpendingCalendar(
-                            entries = entries,
+                        if (type == 0) SpendingBarChart(selectedEntries, range) else SpendingCalendar(
+                            entries = selectedEntries,
                             year = calendarYear,
                             month = calendarMonth,
                             onPrevious = {
@@ -434,10 +456,10 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
                 }
             }
         }
-        item { Text("分类支出", style = MaterialTheme.typography.titleMedium) }
-        val categoryTotals = list.filter { it.transactionType == "EXPENSE" }.groupBy { it.primaryCategory }.mapValues { it.value.sumOf { e -> e.amount } }.entries.sortedByDescending { it.value }
+        item { Text("分类统计", style = MaterialTheme.typography.titleMedium) }
+        val categoryTotals = list.groupBy { it.primaryCategory }.mapValues { it.value.sumOf { e -> e.amount } }.entries.sortedByDescending { it.value }
         if (categoryTotals.isNotEmpty()) item { CategoryPieChart(categoryTotals.map { it.key to it.value }) }
-        if (categoryTotals.isEmpty()) item { Text("当前周期暂无消费", color = MaterialTheme.colorScheme.secondary) }
+        if (categoryTotals.isEmpty()) item { Text("当前周期暂无记录", color = MaterialTheme.colorScheme.secondary) }
         items(categoryTotals) { item ->
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f), shape = RoundedCornerShape(14.dp)) {
                 ListItem(headlineContent = { Text(item.key) }, trailingContent = { Text("¥%.2f".format(item.value), fontWeight = FontWeight.SemiBold) }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
@@ -450,6 +472,7 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
 private fun CategoryPieChart(values: List<Pair<String, Double>>) {
     val colors = listOf(Color(0xFFE15F35), Color(0xFF5B8FF9), Color(0xFF61B15A), Color(0xFFF6BD16), Color(0xFF9270CA), Color(0xFF78D3F8), Color(0xFF9661BC), Color(0xFFF6903D))
     val total = values.sumOf { it.second }.takeIf { it > 0 } ?: 1.0
+    var selectedIndex by remember(values) { mutableStateOf<Int?>(null) }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.35f))) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(150.dp), contentAlignment = Alignment.Center) {
@@ -461,12 +484,13 @@ private fun CategoryPieChart(values: List<Pair<String, Double>>) {
                         start += sweep
                     }
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("总支出", style = MaterialTheme.typography.labelSmall); Text("¥%.0f".format(total), fontWeight = FontWeight.Bold) }
+                val selected = selectedIndex?.let(values::getOrNull)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(selected?.first ?: "总计", style = MaterialTheme.typography.labelSmall, maxLines=1); Text("¥%.2f".format(selected?.second ?: total), fontWeight = FontWeight.Bold) }
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(26.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 values.take(6).forEachIndexed { index, item ->
-                    Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(9.dp).background(colors[index % colors.size], CircleShape)); Spacer(Modifier.width(7.dp)); Text(item.first, Modifier.weight(1f), maxLines=1, overflow=TextOverflow.Ellipsis, style=MaterialTheme.typography.bodySmall); Text("%.0f%%".format(item.second / total * 100), style=MaterialTheme.typography.labelSmall) }
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp)).clickable { selectedIndex = if(selectedIndex==index) null else index }.background(if(selectedIndex==index) colors[index%colors.size].copy(alpha=.12f) else Color.Transparent).padding(horizontal=4.dp,vertical=2.dp),verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(9.dp).background(colors[index % colors.size], CircleShape)); Spacer(Modifier.width(7.dp)); Text(item.first, Modifier.weight(1f), maxLines=1, overflow=TextOverflow.Ellipsis, style=MaterialTheme.typography.bodySmall); Text("%.0f%%".format(item.second / total * 100), style=MaterialTheme.typography.labelSmall) }
                 }
             }
         }
@@ -508,7 +532,7 @@ private fun SpendingCalendar(entries: List<LedgerEntry>, year: Int, month: Int, 
     val values = remember(entries, year, month) {
         (1..days).associateWith { day ->
             entries.filter { entry ->
-                if (entry.transactionType != "EXPENSE") false else Calendar.getInstance().apply { timeInMillis = entry.transactionDate }.let {
+                Calendar.getInstance().apply { timeInMillis = entry.transactionDate }.let {
                     it.get(Calendar.YEAR) == year && it.get(Calendar.MONTH) == month && it.get(Calendar.DAY_OF_MONTH) == day
                 }
             }.sumOf { it.amount }
@@ -547,7 +571,7 @@ private fun statisticsBounds(range: Int): Pair<Long, Long> {
 }
 
 private fun spendingBuckets(entries: List<LedgerEntry>, range: Int): List<Pair<String, Double>> {
-    val expenses = entries.filter { it.transactionType == "EXPENSE" }
+    val expenses = entries
     return when (range) {
         0 -> (6 downTo 0).map { ago -> Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -ago) }.let { cal -> val day = cal.get(Calendar.DAY_OF_YEAR); val year = cal.get(Calendar.YEAR); "${cal.get(Calendar.MONTH)+1}/${cal.get(Calendar.DAY_OF_MONTH)}" to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==year && it.get(Calendar.DAY_OF_YEAR)==day } }.sumOf { it.amount } } }
         1 -> Calendar.getInstance().let { now -> (1..now.getActualMaximum(Calendar.DAY_OF_MONTH)).map { day -> day.toString() to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==now.get(Calendar.YEAR) && it.get(Calendar.MONTH)==now.get(Calendar.MONTH) && it.get(Calendar.DAY_OF_MONTH)==day } }.sumOf { it.amount } } }
@@ -750,7 +774,7 @@ private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AddEntrySheet(
     state: LedgerUiState,
@@ -815,7 +839,8 @@ private fun AddEntrySheet(
             item {
                 OutlinedTextField(
                     amount, { amount = it.filter { ch -> ch.isDigit() || ch == '.' }; error = null },
-                    Modifier.fillMaxWidth(), label = { Text(if (type == "INCOME") "收入金额" else "消费金额") }, prefix = { Text("¥ ") }, singleLine = true
+                    Modifier.fillMaxWidth(), label = { Text(if (type == "INCOME") "收入金额" else "消费金额") }, prefix = { Text("¥ ") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
             }
             item {
@@ -831,11 +856,11 @@ private fun AddEntrySheet(
             }
             item {
                 Text("一级分类", style = MaterialTheme.typography.labelLarge)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.categories.keys.toList()) { item -> FilterChip(primary == item, { primary=item; secondary=state.categories[item]?.firstOrNull().orEmpty() }, { Text(item) }) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    state.categories.keys.forEach { item -> FilterChip(primary == item, { primary=item; secondary=state.categories[item]?.firstOrNull().orEmpty() }, { Text(item) }) }
                 }
                 Text("二级分类", style = MaterialTheme.typography.labelLarge)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(state.categories[primary].orEmpty()) { item -> FilterChip(secondary==item,{secondary=item},{Text(item)}) } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { state.categories[primary].orEmpty().forEach { item -> FilterChip(secondary==item,{secondary=item},{Text(item)}) } }
             }
             item {
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("备注（可选）") }, minLines = 2)
