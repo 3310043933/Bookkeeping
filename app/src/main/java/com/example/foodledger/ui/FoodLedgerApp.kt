@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -64,6 +66,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
     var showAdd by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
     var tab by remember { mutableIntStateOf(0) }
+    var sortByEventDate by remember { mutableStateOf(false) }
+    var showBackgroundJobs by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val todayStart = remember { startOfToday() }
@@ -96,7 +100,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
         Scaffold(
             topBar = {
                 CenterAlignedTopAppBar(
-                    title = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.AutoAwesome, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text("食记账", fontWeight = FontWeight.Bold) } },
+                    title = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.AutoAwesome, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text("简记账", fontWeight = FontWeight.Bold) } },
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
                             Icon(Icons.Default.Menu, "模型设置")
@@ -119,7 +123,11 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
             Box(Modifier.padding(padding).fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
                     SummaryCard(todayTotal, todayEntries.size)
-                    val shown = if (tab == 0) todayEntries else activeEntries
+                    val shown = if (tab == 0) todayEntries else if (sortByEventDate) activeEntries.sortedByDescending { it.transactionDate } else activeEntries.sortedByDescending { it.createdAt }
+                    if (tab == 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        AssistChip(onClick = { sortByEventDate = !sortByEventDate }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
+                    }
                     AnimatedContent(
                         targetState = tab,
                         modifier = Modifier.weight(1f),
@@ -129,10 +137,12 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                         if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize())
                     }
                 }
-                BackgroundRecognitionQueue(state.backgroundJobs, vm::retryBackgroundJob, vm::removeBackgroundJob, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp))
+                BackgroundRecognitionQueue(state.backgroundJobs, { showBackgroundJobs = true }, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp))
             }
         }
     }
+
+    if (showBackgroundJobs) BackgroundJobsDialog(state.backgroundJobs, vm::retryBackgroundJob, vm::removeBackgroundJob) { showBackgroundJobs = false }
 
     if (showAdd) {
         AddEntrySheet(
@@ -158,39 +168,35 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
 @Composable
 private fun BackgroundRecognitionQueue(
     jobs: List<BackgroundRecognitionJob>,
-    onRetry: (String) -> Unit,
-    onRemove: (String) -> Unit,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(jobs.isNotEmpty(), modifier = modifier, enter = fadeIn() + slideInHorizontally { -it }, exit = fadeOut() + slideOutHorizontally { -it }) {
-        Card(Modifier.widthIn(max = 292.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .97f)), elevation = CardDefaults.cardElevation(8.dp)) {
-            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CloudQueue, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(7.dp)); Text("后台识别队列", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.weight(1f)); Badge { Text(jobs.size.toString()) }
-                }
-                jobs.takeLast(4).forEach { job ->
-                    Surface(color = when(job.status) { BackgroundJobStatus.FAILED -> MaterialTheme.colorScheme.errorContainer; BackgroundJobStatus.SUCCESS -> Color(0xFFE1F3DF); else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha=.55f) }, shape = RoundedCornerShape(12.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(start=10.dp, top=7.dp, bottom=7.dp, end=4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            when (job.status) {
-                                BackgroundJobStatus.RUNNING -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                BackgroundJobStatus.QUEUED -> Icon(Icons.Default.Schedule, null, Modifier.size(18.dp))
-                                BackgroundJobStatus.SUCCESS -> Icon(Icons.Default.CheckCircle, null, Modifier.size(18.dp), tint = Color(0xFF2E7D32))
-                                BackgroundJobStatus.FAILED -> Icon(Icons.Default.Error, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) { Text(job.provider.displayName, style = MaterialTheme.typography.labelMedium); Text(job.message, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                            if (job.status == BackgroundJobStatus.FAILED) IconButton({ onRetry(job.id) }, Modifier.size(36.dp)) { Icon(Icons.Default.Refresh, "重新请求", Modifier.size(19.dp)) }
-                            if (job.status != BackgroundJobStatus.RUNNING) IconButton({ onRemove(job.id) }, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "删除任务", Modifier.size(18.dp)) }
-                        }
-                    }
-                }
-                if (jobs.size > 4) Text("另有 ${jobs.size - 4} 个任务", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+        Surface(onClick = onClick, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface.copy(alpha=.98f), shadowElevation = 7.dp) {
+            Row(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (jobs.any { it.status == BackgroundJobStatus.RUNNING }) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.CloudQueue, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(7.dp)); Text("识别队列", style = MaterialTheme.typography.labelMedium); Spacer(Modifier.width(7.dp)); Badge { Text(jobs.size.toString()) }
             }
         }
     }
 }
+
+@Composable
+private fun BackgroundJobsDialog(jobs: List<BackgroundRecognitionJob>, onRetry: (String)->Unit, onRemove: (String)->Unit, onDismiss:()->Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest=onDismiss,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
+        Surface(Modifier.fillMaxSize()) { Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically){IconButton(onDismiss){Icon(Icons.Default.ArrowBack,"返回")};Text("后台识别队列",style=MaterialTheme.typography.headlineSmall);Spacer(Modifier.weight(1f));Badge{Text(jobs.size.toString())}}
+            if(jobs.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text("暂无后台任务",color=MaterialTheme.colorScheme.secondary)}
+            else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){items(jobs,key={it.id}){job->
+                Card(colors=CardDefaults.cardColors(containerColor=when(job.status){BackgroundJobStatus.FAILED->MaterialTheme.colorScheme.errorContainer;BackgroundJobStatus.SUCCESS->Color(0xFFE1F3DF);else->MaterialTheme.colorScheme.primaryContainer.copy(alpha=.5f)})){Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                    when(job.status){BackgroundJobStatus.RUNNING->CircularProgressIndicator(Modifier.size(22.dp),strokeWidth=2.dp);BackgroundJobStatus.QUEUED->Icon(Icons.Default.Schedule,null);BackgroundJobStatus.SUCCESS->Icon(Icons.Default.CheckCircle,null,tint=Color(0xFF2E7D32));BackgroundJobStatus.FAILED->Icon(Icons.Default.Error,null,tint=MaterialTheme.colorScheme.error)}
+                    Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(job.provider.displayName,fontWeight=FontWeight.SemiBold);Text("${job.imageUris.size} 张图片 · ${job.message}",style=MaterialTheme.typography.bodySmall)}
+                    if(job.status==BackgroundJobStatus.FAILED)TextButton({onRetry(job.id)}){Text("重试")};if(job.status!=BackgroundJobStatus.RUNNING)IconButton({onRemove(job.id)}){Icon(Icons.Default.DeleteOutline,"删除")}
+                }}}
+            }}
+        }}
+    }
 
 @Composable
 private fun AppDrawer(
@@ -212,7 +218,7 @@ private fun AppDrawer(
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
       if(section==-1){
         Box(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surface))).padding(22.dp)) {
-            Column { Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.height(10.dp)); Text("食记账设置", style = MaterialTheme.typography.headlineSmall); Text("模型、分类与数据管理", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall) }
+            Column { Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.height(10.dp)); Text("简记账设置", style = MaterialTheme.typography.headlineSmall); Text("模型、分类与数据管理", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall) }
         }
         Spacer(Modifier.height(8.dp))
         NavigationDrawerItem(
@@ -430,10 +436,38 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
         }
         item { Text("分类支出", style = MaterialTheme.typography.titleMedium) }
         val categoryTotals = list.filter { it.transactionType == "EXPENSE" }.groupBy { it.primaryCategory }.mapValues { it.value.sumOf { e -> e.amount } }.entries.sortedByDescending { it.value }
+        if (categoryTotals.isNotEmpty()) item { CategoryPieChart(categoryTotals.map { it.key to it.value }) }
         if (categoryTotals.isEmpty()) item { Text("当前周期暂无消费", color = MaterialTheme.colorScheme.secondary) }
         items(categoryTotals) { item ->
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f), shape = RoundedCornerShape(14.dp)) {
                 ListItem(headlineContent = { Text(item.key) }, trailingContent = { Text("¥%.2f".format(item.value), fontWeight = FontWeight.SemiBold) }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryPieChart(values: List<Pair<String, Double>>) {
+    val colors = listOf(Color(0xFFE15F35), Color(0xFF5B8FF9), Color(0xFF61B15A), Color(0xFFF6BD16), Color(0xFF9270CA), Color(0xFF78D3F8), Color(0xFF9661BC), Color(0xFFF6903D))
+    val total = values.sumOf { it.second }.takeIf { it > 0 } ?: 1.0
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.35f))) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(150.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    var start = -90f
+                    values.forEachIndexed { index, item ->
+                        val sweep = (item.second / total * 360.0).toFloat()
+                        drawArc(colors[index % colors.size], start, sweep, useCenter = false, style = Stroke(width = size.minDimension * .22f))
+                        start += sweep
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("总支出", style = MaterialTheme.typography.labelSmall); Text("¥%.0f".format(total), fontWeight = FontWeight.Bold) }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                values.take(6).forEachIndexed { index, item ->
+                    Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(9.dp).background(colors[index % colors.size], CircleShape)); Spacer(Modifier.width(7.dp)); Text(item.first, Modifier.weight(1f), maxLines=1, overflow=TextOverflow.Ellipsis, style=MaterialTheme.typography.bodySmall); Text("%.0f%%".format(item.second / total * 100), style=MaterialTheme.typography.labelSmall) }
+                }
             }
         }
     }
