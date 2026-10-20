@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -65,11 +66,13 @@ private val categories = listOf("餐饮", "水果", "零食", "饮品", "买菜"
 @Composable
 fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val filterPrefs = remember { context.getSharedPreferences("ui_filters", android.content.Context.MODE_PRIVATE) }
     var showAdd by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
     var tab by remember { mutableIntStateOf(0) }
-    var sortByEventDate by remember { mutableStateOf(false) }
-    var categoryFilter by remember { mutableStateOf<String?>(null) }
+    var sortByEventDate by remember { mutableStateOf(filterPrefs.getBoolean("records_sort_event_date", false)) }
+    var categoryFilter by remember { mutableStateOf(filterPrefs.getString("records_category", null)) }
     var showCategoryFilter by remember { mutableStateOf(false) }
     var showBackgroundJobs by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -134,12 +137,12 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                         Box {
                             AssistChip(onClick = { showCategoryFilter = true }, label = { Text(categoryFilter ?: "全部分类") }, leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) })
                             DropdownMenu(showCategoryFilter, { showCategoryFilter = false }) {
-                                DropdownMenuItem({ Text("全部分类") }, { categoryFilter = null; showCategoryFilter = false })
-                                state.categories.keys.forEach { category -> DropdownMenuItem({ Text(category) }, { categoryFilter = category; showCategoryFilter = false }) }
+                                DropdownMenuItem({ Text("全部分类") }, { categoryFilter = null; filterPrefs.edit().remove("records_category").apply(); showCategoryFilter = false })
+                                state.categories.keys.forEach { category -> DropdownMenuItem({ Text(category) }, { categoryFilter = category; filterPrefs.edit().putString("records_category", category).apply(); showCategoryFilter = false }) }
                             }
                         }
                         Spacer(Modifier.width(6.dp))
-                        AssistChip(onClick = { sortByEventDate = !sortByEventDate }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
+                        AssistChip(onClick = { sortByEventDate = !sortByEventDate; filterPrefs.edit().putBoolean("records_sort_event_date", sortByEventDate).apply() }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
                     }
                     AnimatedContent(
                         targetState = tab,
@@ -393,14 +396,18 @@ private fun RecycleBinContent(entries: List<LedgerEntry>, onRestore: (Long) -> U
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modifier) {
-    var range by remember { mutableIntStateOf(1) }
-    var chartType by remember { mutableIntStateOf(0) }
-    var includeIncome by remember { mutableStateOf(true) }
-    var includeExpense by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("ui_filters", android.content.Context.MODE_PRIVATE) }
+    var range by remember { mutableIntStateOf(prefs.getInt("stats_range", 1).coerceIn(0, 2)) }
+    var chartType by remember { mutableIntStateOf(prefs.getInt("stats_chart_type", 0).coerceIn(0, 2)) }
+    var includeIncome by remember { mutableStateOf(prefs.getBoolean("stats_income", true)) }
+    var includeExpense by remember { mutableStateOf(prefs.getBoolean("stats_expense", true)) }
+    var periodOffset by remember { mutableIntStateOf(prefs.getInt("stats_period_offset", 0)) }
+    var balanceRange by remember { mutableIntStateOf(prefs.getInt("stats_balance_range", 0).coerceIn(0, 2)) }
     val now = remember { Calendar.getInstance() }
-    var calendarYear by remember { mutableIntStateOf(now.get(Calendar.YEAR)) }
-    var calendarMonth by remember { mutableIntStateOf(now.get(Calendar.MONTH)) }
-    val bounds = remember(range) { statisticsBounds(range) }
+    var calendarYear by remember { mutableIntStateOf(prefs.getInt("stats_calendar_year", now.get(Calendar.YEAR))) }
+    var calendarMonth by remember { mutableIntStateOf(prefs.getInt("stats_calendar_month", now.get(Calendar.MONTH)).coerceIn(0, 11)) }
+    val bounds = remember(range, periodOffset) { statisticsBounds(range, periodOffset) }
     val selectedEntries = entries.filter { (includeIncome && it.transactionType == "INCOME") || (includeExpense && it.transactionType == "EXPENSE") }
     val list = selectedEntries.filter { it.transactionDate in bounds.first until bounds.second }
     val expense = list.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
@@ -409,15 +416,23 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(includeIncome, { if (includeExpense || !includeIncome) includeIncome = !includeIncome }, { Text("收入") }, leadingIcon = { if(includeIncome) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
-                FilterChip(includeExpense, { if (includeIncome || !includeExpense) includeExpense = !includeExpense }, { Text("支出") }, leadingIcon = { if(includeExpense) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
+                FilterChip(includeIncome, { if (includeExpense || !includeIncome) { includeIncome = !includeIncome; prefs.edit().putBoolean("stats_income", includeIncome).apply() } }, { Text("收入") }, leadingIcon = { if(includeIncome) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
+                FilterChip(includeExpense, { if (includeIncome || !includeExpense) { includeExpense = !includeExpense; prefs.edit().putBoolean("stats_expense", includeExpense).apply() } }, { Text("支出") }, leadingIcon = { if(includeExpense) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
             }
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("日趋势", "月趋势", "年趋势").forEachIndexed { index, label ->
-                    FilterChip(range == index, { range = index }, { Text(label) }, modifier = Modifier.weight(1f))
+                    FilterChip(range == index, { range = index; periodOffset = 0; prefs.edit().putInt("stats_range", index).putInt("stats_period_offset", 0).apply() }, { Text(label) }, modifier = Modifier.weight(1f))
                 }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ periodOffset--; prefs.edit().putInt("stats_period_offset", periodOffset).apply() }) { Icon(Icons.Default.ChevronLeft, "上一周期") }
+                Text(statisticsPeriodTitle(range, periodOffset), Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.SemiBold)
+                TextButton({ periodOffset = 0; prefs.edit().putInt("stats_period_offset", 0).apply() }) { Text("本期") }
+                IconButton({ periodOffset++; prefs.edit().putInt("stats_period_offset", periodOffset).apply() }) { Icon(Icons.Default.ChevronRight, "下一周期") }
             }
         }
         item {
@@ -435,23 +450,32 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("收支图表", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         SingleChoiceSegmentedButtonRow {
-                            SegmentedButton(chartType == 0, { chartType = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("柱状") }
-                            SegmentedButton(chartType == 1, { chartType = 1 }, shape = SegmentedButtonDefaults.itemShape(1, 2), icon = {}) { Text("日历") }
+                            SegmentedButton(chartType == 0, { chartType = 0; prefs.edit().putInt("stats_chart_type", 0).apply() }, shape = SegmentedButtonDefaults.itemShape(0, 3), icon = {}) { Text("柱状") }
+                            SegmentedButton(chartType == 1, { chartType = 1; prefs.edit().putInt("stats_chart_type", 1).apply() }, shape = SegmentedButtonDefaults.itemShape(1, 3), icon = {}) { Text("日历") }
+                            SegmentedButton(chartType == 2, { chartType = 2; prefs.edit().putInt("stats_chart_type", 2).apply() }, shape = SegmentedButtonDefaults.itemShape(2, 3), icon = {}) { Text("曲线") }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(chartType, label = "图表切换") { type ->
-                        if (type == 0) SpendingBarChart(selectedEntries, range) else SpendingCalendar(
+                        if (type == 0) SpendingBarChart(selectedEntries, range, periodOffset) else if (type == 1) SpendingCalendar(
                             entries = selectedEntries,
                             year = calendarYear,
                             month = calendarMonth,
                             onPrevious = {
                                 if (calendarMonth == 0) { calendarMonth = 11; calendarYear-- } else calendarMonth--
+                                prefs.edit().putInt("stats_calendar_year", calendarYear).putInt("stats_calendar_month", calendarMonth).apply()
                             },
                             onNext = {
                                 if (calendarMonth == 11) { calendarMonth = 0; calendarYear++ } else calendarMonth++
+                                prefs.edit().putInt("stats_calendar_year", calendarYear).putInt("stats_calendar_month", calendarMonth).apply()
                             }
-                        )
+                        ) else Column {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("月", "年", "全部").forEachIndexed { index, label -> FilterChip(balanceRange == index, { balanceRange = index; prefs.edit().putInt("stats_balance_range", index).apply() }, { Text(label) }, Modifier.weight(1f)) }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            BalanceLineChart(selectedEntries, balanceRange)
+                        }
                     }
                 }
             }
@@ -503,8 +527,8 @@ private fun StatisticAmount(label: String, value: String, color: Color) {
 }
 
 @Composable
-private fun SpendingBarChart(entries: List<LedgerEntry>, range: Int) {
-    val buckets = remember(entries, range) { spendingBuckets(entries, range) }
+private fun SpendingBarChart(entries: List<LedgerEntry>, range: Int, periodOffset: Int) {
+    val buckets = remember(entries, range, periodOffset) { spendingBuckets(entries, range, periodOffset) }
     val max = buckets.maxOfOrNull { it.second }?.takeIf { it > 0 } ?: 1.0
     Column {
         Row(Modifier.fillMaxWidth().height(190.dp), horizontalArrangement = Arrangement.spacedBy(if (buckets.size > 20) 2.dp else 6.dp), verticalAlignment = Alignment.Bottom) {
@@ -521,6 +545,46 @@ private fun SpendingBarChart(entries: List<LedgerEntry>, range: Int) {
         }
         Spacer(Modifier.height(8.dp))
         Text("最高 ¥%.2f · 共 ¥%.2f".format(max, buckets.sumOf { it.second }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+    }
+}
+
+@Composable
+private fun BalanceLineChart(entries: List<LedgerEntry>, range: Int) {
+    val buckets = remember(entries, range) { balanceBuckets(entries, range) }
+    val values = buckets.map { it.second }
+    val minimum = minOf(0.0, values.minOrNull() ?: 0.0)
+    val maximum = maxOf(0.0, values.maxOrNull() ?: 0.0)
+    val span = (maximum - minimum).takeIf { it > 0 } ?: 1.0
+    val lineColor = MaterialTheme.colorScheme.primary
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    Column {
+        Canvas(Modifier.fillMaxWidth().height(190.dp)) {
+            val left = 8.dp.toPx(); val right = size.width - 8.dp.toPx()
+            val top = 10.dp.toPx(); val bottom = size.height - 10.dp.toPx()
+            val zeroY = bottom - ((0.0 - minimum) / span).toFloat() * (bottom - top)
+            drawLine(gridColor, androidx.compose.ui.geometry.Offset(left, zeroY), androidx.compose.ui.geometry.Offset(right, zeroY), strokeWidth = 1.dp.toPx())
+            if (values.isNotEmpty()) {
+                val path = Path()
+                values.forEachIndexed { index, value ->
+                    val x = if (values.size == 1) left else left + (right - left) * index / (values.size - 1)
+                    val y = bottom - ((value - minimum) / span).toFloat() * (bottom - top)
+                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, lineColor, style = Stroke(width = 3.dp.toPx()))
+                values.forEachIndexed { index, value ->
+                    val x = if (values.size == 1) left else left + (right - left) * index / (values.size - 1)
+                    val y = bottom - ((value - minimum) / span).toFloat() * (bottom - top)
+                    drawCircle(lineColor, 3.dp.toPx(), androidx.compose.ui.geometry.Offset(x, y))
+                }
+            }
+        }
+        if (buckets.isNotEmpty()) Row(Modifier.fillMaxWidth()) {
+            Text(buckets.first().first, style = MaterialTheme.typography.labelSmall)
+            Text(buckets[buckets.lastIndex / 2].first, Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall)
+            Text(buckets.last().first, style = MaterialTheme.typography.labelSmall)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("当前总结余 ¥%.2f · 最高 ¥%.2f · 最低 ¥%.2f".format(values.lastOrNull() ?: 0.0, maximum, minimum), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
     }
 }
 
@@ -563,19 +627,60 @@ private fun SpendingCalendar(entries: List<LedgerEntry>, year: Int, month: Int, 
     }
 }
 
-private fun statisticsBounds(range: Int): Pair<Long, Long> {
-    val start = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+private fun periodAnchor(range: Int, periodOffset: Int): Calendar = Calendar.getInstance().apply {
+    when (range) { 0 -> add(Calendar.DAY_OF_MONTH, periodOffset * 7); 1 -> add(Calendar.MONTH, periodOffset); else -> add(Calendar.YEAR, periodOffset) }
+}
+
+private fun statisticsBounds(range: Int, periodOffset: Int): Pair<Long, Long> {
+    val start = periodAnchor(range, periodOffset).apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
     when (range) { 0 -> start.add(Calendar.DAY_OF_MONTH, -6); 1 -> start.set(Calendar.DAY_OF_MONTH, 1); else -> { start.set(Calendar.MONTH, 0); start.set(Calendar.DAY_OF_MONTH, 1) } }
     val end = (start.clone() as Calendar).apply { when (range) { 0 -> add(Calendar.DAY_OF_MONTH, 7); 1 -> add(Calendar.MONTH, 1); else -> add(Calendar.YEAR, 1) } }
     return start.timeInMillis to end.timeInMillis
 }
 
-private fun spendingBuckets(entries: List<LedgerEntry>, range: Int): List<Pair<String, Double>> {
-    val expenses = entries
+private fun statisticsPeriodTitle(range: Int, periodOffset: Int): String {
+    val anchor = periodAnchor(range, periodOffset)
     return when (range) {
-        0 -> (6 downTo 0).map { ago -> Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -ago) }.let { cal -> val day = cal.get(Calendar.DAY_OF_YEAR); val year = cal.get(Calendar.YEAR); "${cal.get(Calendar.MONTH)+1}/${cal.get(Calendar.DAY_OF_MONTH)}" to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==year && it.get(Calendar.DAY_OF_YEAR)==day } }.sumOf { it.amount } } }
-        1 -> Calendar.getInstance().let { now -> (1..now.getActualMaximum(Calendar.DAY_OF_MONTH)).map { day -> day.toString() to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==now.get(Calendar.YEAR) && it.get(Calendar.MONTH)==now.get(Calendar.MONTH) && it.get(Calendar.DAY_OF_MONTH)==day } }.sumOf { it.amount } } }
-        else -> Calendar.getInstance().get(Calendar.YEAR).let { year -> (0..11).map { month -> "${month+1}月" to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==year && it.get(Calendar.MONTH)==month } }.sumOf { it.amount } } }
+        0 -> { val end = anchor.clone() as Calendar; val start = anchor.clone() as Calendar; start.add(Calendar.DAY_OF_MONTH, -6); "%02d-%02d 至 %02d-%02d".format(start.get(Calendar.MONTH)+1, start.get(Calendar.DAY_OF_MONTH), end.get(Calendar.MONTH)+1, end.get(Calendar.DAY_OF_MONTH)) }
+        1 -> "${anchor.get(Calendar.YEAR)}年${anchor.get(Calendar.MONTH)+1}月"
+        else -> "${anchor.get(Calendar.YEAR)}年"
+    }
+}
+
+private fun spendingBuckets(entries: List<LedgerEntry>, range: Int, periodOffset: Int): List<Pair<String, Double>> {
+    val expenses = entries
+    val anchor = periodAnchor(range, periodOffset)
+    return when (range) {
+        0 -> (6 downTo 0).map { ago -> (anchor.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, -ago) }.let { cal -> val day = cal.get(Calendar.DAY_OF_YEAR); val year = cal.get(Calendar.YEAR); "${cal.get(Calendar.MONTH)+1}/${cal.get(Calendar.DAY_OF_MONTH)}" to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==year && it.get(Calendar.DAY_OF_YEAR)==day } }.sumOf { it.amount } } }
+        1 -> (1..anchor.getActualMaximum(Calendar.DAY_OF_MONTH)).map { day -> day.toString() to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==anchor.get(Calendar.YEAR) && it.get(Calendar.MONTH)==anchor.get(Calendar.MONTH) && it.get(Calendar.DAY_OF_MONTH)==day } }.sumOf { it.amount } }
+        else -> anchor.get(Calendar.YEAR).let { year -> (0..11).map { month -> "${month+1}月" to expenses.filter { e -> Calendar.getInstance().apply { timeInMillis=e.transactionDate }.let { it.get(Calendar.YEAR)==year && it.get(Calendar.MONTH)==month } }.sumOf { it.amount } } }
+    }
+}
+
+private fun balanceBuckets(entries: List<LedgerEntry>, range: Int): List<Pair<String, Double>> {
+    if (entries.isEmpty()) return emptyList()
+    val now = Calendar.getInstance()
+    val periods: List<Pair<String, Pair<Int, Int>>> = when (range) {
+        0 -> (1..now.getActualMaximum(Calendar.DAY_OF_MONTH)).map { it.toString() to (now.get(Calendar.YEAR) to (now.get(Calendar.MONTH) * 100 + it)) }
+        1 -> (0..11).map { "${it + 1}月" to (now.get(Calendar.YEAR) to it) }
+        else -> {
+            val dates = entries.map { Calendar.getInstance().apply { timeInMillis = it.transactionDate } }
+            val first = dates.minByOrNull { it.timeInMillis } ?: now
+            val result = mutableListOf<Pair<String, Pair<Int, Int>>>()
+            var year = first.get(Calendar.YEAR); var month = first.get(Calendar.MONTH)
+            val endYear = now.get(Calendar.YEAR); val endMonth = now.get(Calendar.MONTH)
+            while (year < endYear || (year == endYear && month <= endMonth)) { result += "%d-%02d".format(year, month + 1) to (year to month); month++; if (month == 12) { month = 0; year++ } }
+            result
+        }
+    }
+    var balance = 0.0
+    return periods.map { (label, key) ->
+        val amount = entries.filter { entry -> Calendar.getInstance().apply { timeInMillis = entry.transactionDate }.let { cal ->
+            if (range == 0) cal.get(Calendar.YEAR) == key.first && cal.get(Calendar.MONTH) == key.second / 100 && cal.get(Calendar.DAY_OF_MONTH) == key.second % 100
+            else cal.get(Calendar.YEAR) == key.first && cal.get(Calendar.MONTH) == key.second
+        }}.sumOf { if (it.transactionType == "INCOME") it.amount else -it.amount }
+        balance += amount
+        label to balance
     }
 }
 

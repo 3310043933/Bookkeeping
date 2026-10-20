@@ -8,5 +8,6 @@
 /outputs/
 /work/
 /captures/
+/.tools/
 .externalNativeBuild/
 .cxx/
