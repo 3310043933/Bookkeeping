@@ -130,7 +130,10 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
             Box(Modifier.padding(padding).fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
                     SummaryCard(todayTotal, todayEntries.size)
-                    val sortedEntries = if (sortByEventDate) activeEntries.sortedByDescending { it.transactionDate } else activeEntries.sortedByDescending { it.createdAt }
+                    val sortedEntries = if (sortByEventDate) activeEntries.sortedWith(
+                        compareByDescending<LedgerEntry> { eventDateKey(it.transactionDate) }
+                            .thenByDescending { it.createdAt }
+                    ) else activeEntries.sortedByDescending { it.createdAt }
                     val shown = if (tab == 0) todayEntries else sortedEntries.filter { categoryFilter == null || it.primaryCategory == categoryFilter }
                     if (tab == 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -150,7 +153,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                         transitionSpec = { (fadeIn(tween(220)) + slideInHorizontally { it / 10 }).togetherWith(fadeOut(tween(150)) + slideOutHorizontally { -it / 10 }) },
                         label = "主页切换"
                     ) { selectedTab ->
-                        if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize())
+                        if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize(), groupByEventDate = selectedTab == 1 && sortByEventDate)
                     }
                 }
                 BackgroundRecognitionQueue(state.backgroundJobs, { showBackgroundJobs = true }, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp))
@@ -827,7 +830,7 @@ private fun SummaryCard(total: Double, count: Int) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit, modifier: Modifier = Modifier) {
+private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit, modifier: Modifier = Modifier, groupByEventDate: Boolean = false) {
     if (entries.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -844,12 +847,50 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        items(entries, key = { it.id }) { entry ->
-            val dismiss=rememberSwipeToDismissBoxState(confirmValueChange={if(it==SwipeToDismissBoxValue.EndToStart){onDelete(entry.id);true}else false})
-            SwipeToDismissBox(state=dismiss,enableDismissFromStartToEnd=false,backgroundContent={Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.error,RoundedCornerShape(20.dp)).padding(16.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"删除",tint=Color.White)}}){EntryCard(entry,onEdit)}
+        if (groupByEventDate) {
+            val groups = entries.groupBy { eventDateKey(it.transactionDate) }.toList()
+            items(groups, key = { it.first }) { (dateKey, dayEntries) ->
+                val dayExpense = dayEntries.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .32f),
+                    shape = RoundedCornerShape(22.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(formatGroupDate(dateKey), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.width(10.dp))
+                            Text("共消费 ¥%.2f".format(dayExpense), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.weight(1f))
+                            Text("${dayEntries.size} 笔", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        dayEntries.forEach { entry -> DismissibleEntry(entry, onDelete, onEdit) }
+                    }
+                }
+            }
+        } else items(entries, key = { it.id }) { entry ->
+            DismissibleEntry(entry, onDelete, onEdit)
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DismissibleEntry(entry: LedgerEntry, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit) {
+    val dismiss = rememberSwipeToDismissBoxState(confirmValueChange = { if (it == SwipeToDismissBoxValue.EndToStart) { onDelete(entry.id); true } else false })
+    SwipeToDismissBox(
+        state = dismiss,
+        enableDismissFromStartToEnd = false,
+        backgroundContent = { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.error, RoundedCornerShape(20.dp)).padding(16.dp), contentAlignment = Alignment.CenterEnd) { Icon(Icons.Default.Delete, "删除", tint = Color.White) } }
+    ) { EntryCard(entry, onEdit) }
+}
+
+private fun eventDateKey(timeMillis: Long): Long = Calendar.getInstance().apply {
+    timeInMillis = timeMillis
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+private fun formatGroupDate(timeMillis: Long): String = SimpleDateFormat("yyyy.M.d", Locale.CHINA).format(Date(timeMillis))
 
 @Composable
 private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
