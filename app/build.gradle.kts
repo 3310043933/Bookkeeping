@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.foodledger"
         minSdk = 23
         targetSdk = 36
-        versionCode = 23
-        versionName = "3.2"
+        versionCode = 24
+        versionName = "3.3"
     }
 
     buildFeatures { compose = true }
