@@ -3,7 +3,15 @@ package com.example.foodledger.ui
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Observer
 import androidx.lifecycle.viewModelScope
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.example.foodledger.data.LedgerEntry
 import com.example.foodledger.data.LedgerRepository
 import com.example.foodledger.data.CategoryRepository
@@ -11,6 +19,7 @@ import com.example.foodledger.data.RecurringRule
 import com.example.foodledger.data.RecurringRuleEngine
 import com.example.foodledger.data.RecurringRuleRepository
 import com.example.foodledger.recognition.FoodRecognitionService
+import com.example.foodledger.recognition.BackgroundRecognitionWorker
 import com.example.foodledger.recognition.ModelProvider
 import com.example.foodledger.recognition.ModelRequestLog
 import com.example.foodledger.recognition.ModelSettingsRepository
@@ -75,7 +84,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         requestLogs = requestLogRepository.load(), categories = categoryRepository.load(), recurringRules = recurringRuleRepository.load()
     ))
     val state: StateFlow<LedgerUiState> = _state.asStateFlow()
-    private var backgroundProcessorRunning = false
+    private val workManager = WorkManager.getInstance(application)
 
     fun setImages(images: List<Uri>) {
         _state.value = _state.value.copy(selectedImages = images.map(::persistImage).distinct())
@@ -133,66 +142,58 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun enqueueBackgroundRecognition(transactionType: String) {
         val current = _state.value
         if (current.selectedImages.isEmpty()) return
+        val request = OneTimeWorkRequestBuilder<BackgroundRecognitionWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(workDataOf(
+                BackgroundRecognitionWorker.KEY_IMAGES to current.selectedImages.map(Uri::toString).toTypedArray(),
+                BackgroundRecognitionWorker.KEY_TRANSACTION_TYPE to transactionType,
+                BackgroundRecognitionWorker.KEY_PROVIDER to current.selectedProvider.name
+            )).build()
         val job = BackgroundRecognitionJob(
+            id = request.id.toString(),
             imageUris = current.selectedImages.map(Uri::toString),
             transactionType = transactionType,
             provider = current.selectedProvider
         )
         _state.value = current.copy(selectedImages = emptyList(), backgroundJobs = current.backgroundJobs + job)
-        processBackgroundQueue()
+        workManager.enqueueUniqueWork(BackgroundRecognitionWorker.UNIQUE_QUEUE, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        observeBackgroundWork(request.id.toString())
     }
 
     fun retryBackgroundJob(id: String) {
-        _state.value = _state.value.copy(backgroundJobs = _state.value.backgroundJobs.map {
-            if (it.id == id && it.status == BackgroundJobStatus.FAILED) it.copy(status = BackgroundJobStatus.QUEUED, message = "等待重试") else it
-        })
-        processBackgroundQueue()
+        val failed = _state.value.backgroundJobs.firstOrNull { it.id == id && it.status == BackgroundJobStatus.FAILED } ?: return
+        _state.value = _state.value.copy(selectedImages = failed.imageUris.map(Uri::parse), backgroundJobs = _state.value.backgroundJobs.filterNot { it.id == id })
+        enqueueBackgroundRecognition(failed.transactionType)
     }
 
     fun removeBackgroundJob(id: String) {
         _state.value = _state.value.copy(backgroundJobs = _state.value.backgroundJobs.filterNot { it.id == id && it.status != BackgroundJobStatus.RUNNING })
     }
 
-    private fun processBackgroundQueue() {
-        if (backgroundProcessorRunning) return
-        backgroundProcessorRunning = true
-        viewModelScope.launch {
-            while (true) {
-                val job = _state.value.backgroundJobs.firstOrNull { it.status == BackgroundJobStatus.QUEUED } ?: break
-                updateBackgroundJob(job.id) { it.copy(status = BackgroundJobStatus.RUNNING, message = "正在识别 ${it.imageUris.size} 张图片") }
-                val started = System.currentTimeMillis()
-                val prompt = _state.value.recognitionPrompt
-                val categories = _state.value.categories
-                val result = runCatching {
-                    recognition.recognize(job.imageUris.map(Uri::parse), job.provider, _state.value.providerKeys[job.provider].orEmpty(), prompt, categories)
-                        .also { require(it.isNotEmpty()) { "模型没有返回有效记录" } }
+    private fun observeBackgroundWork(id: String) {
+        val uuid = runCatching { UUID.fromString(id) }.getOrNull() ?: return
+        val liveData = workManager.getWorkInfoByIdLiveData(uuid)
+        lateinit var observer: Observer<WorkInfo?>
+        observer = Observer { info ->
+            if (info != null) {
+                when (info.state) {
+                    WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.QUEUED, message = "等待网络或前序任务") }
+                    WorkInfo.State.RUNNING -> updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.RUNNING, message = "后台识别中，可切换应用") }
+                    WorkInfo.State.SUCCEEDED -> {
+                        val count = info.outputData.getInt(BackgroundRecognitionWorker.KEY_RESULT_COUNT, 0)
+                        _state.value = _state.value.copy(entries = migrateEntryImages(repository.load()), requestLogs = requestLogRepository.load())
+                        updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.SUCCESS, message = "已自动保存 $count 条", resultCount = count) }
+                    }
+                    WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+                        val message = info.outputData.getString(BackgroundRecognitionWorker.KEY_ERROR) ?: "后台识别失败，可点击重试"
+                        _state.value = _state.value.copy(requestLogs = requestLogRepository.load())
+                        updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.FAILED, message = message) }
+                    }
                 }
-                result.onSuccess { results ->
-                    val first = results.firstOrNull() ?: error("模型没有返回有效记录")
-                    val logs = requestLogRepository.add(ModelRequestLog(
-                        id = started, timestamp = started, provider = job.provider.displayName,
-                        model = job.provider.modelName, imageCount = job.imageUris.size,
-                        prompt = FoodRecognitionService.buildPrompt(prompt, categories), response = first.rawResponse,
-                        error = "", durationMs = System.currentTimeMillis() - started
-                    ))
-                    _state.value = _state.value.copy(requestLogs = logs)
-                    saveRecognizedResultsWithImages(results, job.transactionType, job.imageUris, clearSelection = false)
-                    updateBackgroundJob(job.id) { it.copy(status = BackgroundJobStatus.SUCCESS, message = "已自动保存 ${results.size} 条", resultCount = results.size) }
-                }.onFailure { error ->
-                    val message = error.message ?: "识别失败，请检查网络和 Key"
-                    val logs = requestLogRepository.add(ModelRequestLog(
-                        id = started, timestamp = started, provider = job.provider.displayName,
-                        model = job.provider.modelName, imageCount = job.imageUris.size,
-                        prompt = FoodRecognitionService.buildPrompt(prompt, categories), response = "",
-                        error = message, durationMs = System.currentTimeMillis() - started
-                    ))
-                    _state.value = _state.value.copy(requestLogs = logs)
-                    updateBackgroundJob(job.id) { it.copy(status = BackgroundJobStatus.FAILED, message = message) }
-                }
+                if (info.state.isFinished) liveData.removeObserver(observer)
             }
-            backgroundProcessorRunning = false
-            if (_state.value.backgroundJobs.any { it.status == BackgroundJobStatus.QUEUED }) processBackgroundQueue()
         }
+        liveData.observeForever(observer)
     }
 
     private fun updateBackgroundJob(id: String, update: (BackgroundRecognitionJob) -> BackgroundRecognitionJob) {

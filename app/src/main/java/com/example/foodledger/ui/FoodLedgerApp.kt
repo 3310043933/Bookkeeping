@@ -407,7 +407,6 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
     var includeExpense by remember { mutableStateOf(prefs.getBoolean("stats_expense", true)) }
     var periodOffset by remember { mutableIntStateOf(prefs.getInt("stats_period_offset", 0)) }
     var balanceRange by remember { mutableIntStateOf(prefs.getInt("stats_balance_range", 0).coerceIn(0, 2)) }
-    var section by remember { mutableIntStateOf(prefs.getInt("stats_section", 0).coerceIn(0, 2)) }
     val now = remember { Calendar.getInstance() }
     var calendarYear by remember { mutableIntStateOf(prefs.getInt("stats_calendar_year", now.get(Calendar.YEAR))) }
     var calendarMonth by remember { mutableIntStateOf(prefs.getInt("stats_calendar_month", now.get(Calendar.MONTH)).coerceIn(0, 11)) }
@@ -418,18 +417,6 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
     val income = list.filter { it.transactionType == "INCOME" }.sumOf { it.amount }
 
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("概览", "趋势", "分类").forEachIndexed { index, label ->
-                    SegmentedButton(
-                        selected = section == index,
-                        onClick = { section = index; prefs.edit().putInt("stats_section", index).apply() },
-                        shape = SegmentedButtonDefaults.itemShape(index, 3),
-                        icon = {}
-                    ) { Text(label) }
-                }
-            }
-        }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(includeIncome, { if (includeExpense || !includeIncome) { includeIncome = !includeIncome; prefs.edit().putBoolean("stats_income", includeIncome).apply() } }, { Text("收入") }, leadingIcon = { if(includeIncome) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
@@ -451,7 +438,7 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
                 IconButton({ periodOffset++; prefs.edit().putInt("stats_period_offset", periodOffset).apply() }) { Icon(Icons.Default.ChevronRight, "下一周期") }
             }
         }
-        if (section == 0) item {
+        item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .48f))) {
                 Column(Modifier.fillMaxWidth().padding(20.dp)) {
                     Text("本期结余", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
@@ -468,29 +455,11 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
                 }
             }
         }
-        if (section == 0) item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(1.dp)) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("本期走势", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        TextButton({ section = 1; prefs.edit().putInt("stats_section", 1).apply() }) { Text("查看详情"); Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp)) }
-                    }
-                    SpendingBarChart(selectedEntries, range, periodOffset)
-                }
-            }
-        }
-        if (section == 0) item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatisticsNavigationRow(Icons.Default.PieChart, "分类支出", if (expense > 0) "查看各分类占比" else "当前周期暂无支出") { section = 2; prefs.edit().putInt("stats_section", 2).apply() }
-                StatisticsNavigationRow(Icons.Default.CalendarMonth, "收支日历", "按日期查看每日收支") { section = 1; chartType = 1; prefs.edit().putInt("stats_section", 1).putInt("stats_chart_type", 1).apply() }
-                StatisticsNavigationRow(Icons.Default.ShowChart, "结余曲线", "查看月、年及全部变化") { section = 1; chartType = 2; prefs.edit().putInt("stats_section", 1).putInt("stats_chart_type", 2).apply() }
-            }
-        }
-        if (section == 1) item {
+        item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("收支图表", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        Text("收支趋势", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         SingleChoiceSegmentedButtonRow {
                             SegmentedButton(chartType == 0, { chartType = 0; prefs.edit().putInt("stats_chart_type", 0).apply() }, shape = SegmentedButtonDefaults.itemShape(0, 3), icon = {}) { Text("柱状") }
                             SegmentedButton(chartType == 1, { chartType = 1; prefs.edit().putInt("stats_chart_type", 1).apply() }, shape = SegmentedButtonDefaults.itemShape(1, 3), icon = {}) { Text("日历") }
@@ -523,25 +492,13 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
             }
         }
         val categoryTotals = list.groupBy { it.primaryCategory }.mapValues { it.value.sumOf { e -> e.amount } }.entries.sortedByDescending { it.value }
-        if (section == 2) item { Text("分类统计", style = MaterialTheme.typography.titleMedium) }
-        if (section == 2 && categoryTotals.isNotEmpty()) item { CategoryPieChart(categoryTotals.map { it.key to it.value }) }
-        if (section == 2 && categoryTotals.isEmpty()) item { Text("当前周期暂无记录", color = MaterialTheme.colorScheme.secondary) }
-        if (section == 2) items(categoryTotals) { item ->
+        item { Text("分类支出", style = MaterialTheme.typography.titleMedium) }
+        if (categoryTotals.isNotEmpty()) item { CategoryPieChart(categoryTotals.map { it.key to it.value }) }
+        if (categoryTotals.isEmpty()) item { Text("当前周期暂无记录", color = MaterialTheme.colorScheme.secondary) }
+        items(categoryTotals) { item ->
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f), shape = RoundedCornerShape(14.dp)) {
                 ListItem(headlineContent = { Text(item.key) }, trailingContent = { Text("¥%.2f".format(item.value), fontWeight = FontWeight.SemiBold) }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
             }
-        }
-    }
-}
-
-@Composable
-private fun StatisticsNavigationRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, summary: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(18.dp), shadowElevation = 1.dp) {
-        Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = .7f), RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) }
-            Spacer(Modifier.width(13.dp))
-            Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.SemiBold); Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
-            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.secondary)
         }
     }
 }
