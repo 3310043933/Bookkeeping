@@ -62,6 +62,18 @@ import java.util.*
 
 private val categories = listOf("餐饮", "水果", "零食", "饮品", "买菜", "其他")
 
+private fun LedgerEntry.matchesSearch(query: String): Boolean {
+    val keywords = query.trim().lowercase(Locale.getDefault()).split(Regex("\\s+")).filter(String::isNotBlank)
+    if (keywords.isEmpty()) return true
+    val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(transactionDate))
+    val typeText = if (transactionType == "INCOME") "收入" else "支出 消费"
+    val searchable = listOf(
+        meal, note, primaryCategory, secondaryCategory, category,
+        amount.toString(), "%.2f".format(Locale.US, amount), date, typeText
+    ).joinToString(" ").lowercase(Locale.getDefault())
+    return keywords.all(searchable::contains)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
@@ -73,6 +85,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
     var tab by remember { mutableIntStateOf(0) }
     var sortByEventDate by remember { mutableStateOf(filterPrefs.getBoolean("records_sort_event_date", false)) }
     var categoryFilter by remember { mutableStateOf(filterPrefs.getString("records_category", null)) }
+    var searchQuery by remember { mutableStateOf(filterPrefs.getString("records_search_query", "").orEmpty()) }
     var showCategoryFilter by remember { mutableStateOf(false) }
     var showBackgroundJobs by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -134,18 +147,40 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                         compareByDescending<LedgerEntry> { eventDateKey(it.transactionDate) }
                             .thenByDescending { it.createdAt }
                     ) else activeEntries.sortedByDescending { it.createdAt }
-                    val shown = if (tab == 0) todayEntries else sortedEntries.filter { categoryFilter == null || it.primaryCategory == categoryFilter }
-                    if (tab == 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        Box {
-                            AssistChip(onClick = { showCategoryFilter = true }, label = { Text(categoryFilter ?: "全部分类") }, leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) })
-                            DropdownMenu(showCategoryFilter, { showCategoryFilter = false }) {
-                                DropdownMenuItem({ Text("全部分类") }, { categoryFilter = null; filterPrefs.edit().remove("records_category").apply(); showCategoryFilter = false })
-                                state.categories.keys.forEach { category -> DropdownMenuItem({ Text(category) }, { categoryFilter = category; filterPrefs.edit().putString("records_category", category).apply(); showCategoryFilter = false }) }
+                    val shown = if (tab == 0) todayEntries else sortedEntries.filter {
+                        (categoryFilter == null || it.primaryCategory == categoryFilter) && it.matchesSearch(searchQuery)
+                    }
+                    if (tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            Box {
+                                AssistChip(onClick = { showCategoryFilter = true }, label = { Text(categoryFilter ?: "全部分类") }, leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) })
+                                DropdownMenu(showCategoryFilter, { showCategoryFilter = false }) {
+                                    DropdownMenuItem({ Text("全部分类") }, { categoryFilter = null; filterPrefs.edit().remove("records_category").apply(); showCategoryFilter = false })
+                                    state.categories.keys.forEach { category -> DropdownMenuItem({ Text(category) }, { categoryFilter = category; filterPrefs.edit().putString("records_category", category).apply(); showCategoryFilter = false }) }
+                                }
                             }
+                            Spacer(Modifier.width(6.dp))
+                            AssistChip(onClick = { sortByEventDate = !sortByEventDate; filterPrefs.edit().putBoolean("records_sort_event_date", sortByEventDate).apply() }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
                         }
-                        Spacer(Modifier.width(6.dp))
-                        AssistChip(onClick = { sortByEventDate = !sortByEventDate; filterPrefs.edit().putBoolean("records_sort_event_date", sortByEventDate).apply() }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = {
+                                searchQuery = it
+                                filterPrefs.edit().putString("records_search_query", it).apply()
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            placeholder = { Text("搜索名称、备注、分类、金额或日期") },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) IconButton(onClick = {
+                                    searchQuery = ""
+                                    filterPrefs.edit().remove("records_search_query").apply()
+                                }) { Icon(Icons.Default.Close, "清空搜索") }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp)
+                        )
                     }
                     AnimatedContent(
                         targetState = tab,
