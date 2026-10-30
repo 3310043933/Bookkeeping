@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -41,6 +42,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -61,6 +64,14 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 private val categories = listOf("餐饮", "水果", "零食", "饮品", "买菜", "其他")
+
+private fun matchesRecordPeriod(timestamp: Long, period: String): Boolean {
+    if (period == "ALL") return true
+    val now = Calendar.getInstance()
+    val date = Calendar.getInstance().apply { timeInMillis = timestamp }
+    return now.get(Calendar.YEAR) == date.get(Calendar.YEAR) &&
+        (period != "MONTH" || now.get(Calendar.MONTH) == date.get(Calendar.MONTH))
+}
 
 private fun LedgerEntry.matchesSearch(query: String): Boolean {
     val keywords = query.trim().lowercase(Locale.getDefault()).split(Regex("\\s+")).filter(String::isNotBlank)
@@ -86,7 +97,10 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
     var sortByEventDate by remember { mutableStateOf(filterPrefs.getBoolean("records_sort_event_date", false)) }
     var categoryFilter by remember { mutableStateOf(filterPrefs.getString("records_category", null)) }
     var searchQuery by remember { mutableStateOf(filterPrefs.getString("records_search_query", "").orEmpty()) }
-    var showCategoryFilter by remember { mutableStateOf(false) }
+    var recordType by remember { mutableStateOf(filterPrefs.getString("records_type", "ALL").orEmpty()) }
+    var recordPeriod by remember { mutableStateOf(filterPrefs.getString("records_period", "ALL").orEmpty()) }
+    var showRecordFilters by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
     var showBackgroundJobs by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -142,23 +156,20 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
-                    SummaryCard(todayTotal, todayEntries.size)
+                    if (tab == 0) SummaryCard(todayTotal, todayEntries.size)
                     val sortedEntries = if (sortByEventDate) activeEntries.sortedWith(
                         compareByDescending<LedgerEntry> { eventDateKey(it.transactionDate) }
                             .thenByDescending { it.createdAt }
                     ) else activeEntries.sortedByDescending { it.createdAt }
                     val shown = if (tab == 0) todayEntries else sortedEntries.filter {
-                        (categoryFilter == null || it.primaryCategory == categoryFilter) && it.matchesSearch(searchQuery)
+                        (categoryFilter == null || it.primaryCategory == categoryFilter) && it.matchesSearch(searchQuery) &&
+                            (recordType == "ALL" || it.transactionType == recordType) && matchesRecordPeriod(it.transactionDate, recordPeriod)
                     }
                     if (tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("全部记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            Text("全部记录", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             Box {
-                                AssistChip(onClick = { showCategoryFilter = true }, label = { Text(categoryFilter ?: "全部分类") }, leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) })
-                                DropdownMenu(showCategoryFilter, { showCategoryFilter = false }) {
-                                    DropdownMenuItem({ Text("全部分类") }, { categoryFilter = null; filterPrefs.edit().remove("records_category").apply(); showCategoryFilter = false })
-                                    state.categories.keys.forEach { category -> DropdownMenuItem({ Text(category) }, { categoryFilter = category; filterPrefs.edit().putString("records_category", category).apply(); showCategoryFilter = false }) }
-                                }
+                                AssistChip(onClick = { showRecordFilters = true }, label = { Text(if (categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL") "已筛选" else "筛选") }, leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) })
                             }
                             Spacer(Modifier.width(6.dp))
                             AssistChip(onClick = { sortByEventDate = !sortByEventDate; filterPrefs.edit().putBoolean("records_sort_event_date", sortByEventDate).apply() }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
@@ -179,8 +190,31 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                                 }) { Icon(Icons.Default.Close, "清空搜索") }
                             },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                             shape = RoundedCornerShape(18.dp)
                         )
+                        val filtered = categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL" || searchQuery.isNotBlank()
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (filtered) "匹配 ${shown.size} 笔" else "共 ${shown.size} 笔", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                            if (filtered) TextButton(onClick = {
+                                searchQuery = ""; categoryFilter = null; recordType = "ALL"; recordPeriod = "ALL"
+                                filterPrefs.edit().remove("records_search_query").remove("records_category").remove("records_type").remove("records_period").apply()
+                            }) { Text("重置筛选") }
+                        }
+                        if (categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL") Text(
+                            listOfNotNull(categoryFilter, when(recordType) { "INCOME" -> "收入"; "EXPENSE" -> "支出"; else -> null }, when(recordPeriod) { "MONTH" -> "本月"; "YEAR" -> "今年"; else -> null }).joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary
+                        )
+                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                            val income = shown.filter { it.transactionType == "INCOME" }.sumOf { it.amount }
+                            val expense = shown.filter { it.transactionType != "INCOME" }.sumOf { it.amount }
+                            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                listOf("收入" to income, "支出" to expense, "结余" to income - expense).forEach { (label, amount) ->
+                                    Column { Text(label, style = MaterialTheme.typography.labelMedium); Text("¥%.2f".format(amount), fontWeight = FontWeight.SemiBold) }
+                                }
+                            }
+                        }
                     }
                     AnimatedContent(
                         targetState = tab,
@@ -188,7 +222,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                         transitionSpec = { (fadeIn(tween(220)) + slideInHorizontally { it / 10 }).togetherWith(fadeOut(tween(150)) + slideOutHorizontally { -it / 10 }) },
                         label = "主页切换"
                     ) { selectedTab ->
-                        if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize(), groupByEventDate = selectedTab == 1 && sortByEventDate)
+                        if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize(), groupByEventDate = selectedTab == 1 && sortByEventDate, emptyTitle = if(selectedTab == 1) "没有找到记录" else "今天还没有记录", emptyHint = if(selectedTab == 1) "试试更短的关键词，或重置筛选条件" else "点右下角开始记一笔")
                     }
                 }
                 BackgroundRecognitionQueue(state.backgroundJobs, { showBackgroundJobs = true }, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp))
@@ -196,6 +230,28 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
         }
     }
 
+    if (showRecordFilters) AlertDialog(
+        onDismissRequest = { showRecordFilters = false },
+        title = { Text("筛选记录") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("收支类型", fontWeight = FontWeight.Bold)
+                listOf("ALL" to "全部收支", "EXPENSE" to "支出", "INCOME" to "收入").forEach { (value, label) ->
+                    FilterChip(selected = recordType == value, onClick = { recordType = value; filterPrefs.edit().putString("records_type", value).apply() }, label = { Text(label) })
+                }
+                Text("事件日期", fontWeight = FontWeight.Bold)
+                listOf("ALL" to "全部时间", "MONTH" to "本月", "YEAR" to "今年").forEach { (value, label) ->
+                    FilterChip(selected = recordPeriod == value, onClick = { recordPeriod = value; filterPrefs.edit().putString("records_period", value).apply() }, label = { Text(label) })
+                }
+                Text("一级分类", fontWeight = FontWeight.Bold)
+                FilterChip(selected = categoryFilter == null, onClick = { categoryFilter = null; filterPrefs.edit().remove("records_category").apply() }, label = { Text("全部分类") })
+                (state.categories.keys + activeEntries.map { it.primaryCategory }).distinct().forEach { category ->
+                    FilterChip(selected = categoryFilter == category, onClick = { categoryFilter = category; filterPrefs.edit().putString("records_category", category).apply() }, label = { Text(category) })
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showRecordFilters = false }) { Text("查看结果") } }
+    )
     if (showBackgroundJobs) BackgroundJobsDialog(state.backgroundJobs, vm::retryBackgroundJob, vm::removeBackgroundJob) { showBackgroundJobs = false }
 
     if (showAdd) {
@@ -873,21 +929,21 @@ private fun SummaryCard(total: Double, count: Int) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit, modifier: Modifier = Modifier, groupByEventDate: Boolean = false) {
+private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit, modifier: Modifier = Modifier, groupByEventDate: Boolean = false, emptyTitle: String = "今天还没有记录", emptyHint: String = "点右下角开始记一笔") {
     if (entries.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(88.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Default.ReceiptLong, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary) }
                 Spacer(Modifier.height(12.dp))
-                Text("今天还没有记录", style = MaterialTheme.typography.titleMedium)
-                Text("点右下角开始记一笔", color = MaterialTheme.colorScheme.secondary)
+                Text(emptyTitle, style = MaterialTheme.typography.titleMedium)
+                Text(emptyHint, color = MaterialTheme.colorScheme.secondary)
             }
         }
         return
     }
     LazyColumn(
         modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (groupByEventDate) {
@@ -933,7 +989,7 @@ private fun eventDateKey(timeMillis: Long): Long = Calendar.getInstance().apply 
     set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
 }.timeInMillis
 
-private fun formatGroupDate(timeMillis: Long): String = SimpleDateFormat("yyyy.M.d", Locale.CHINA).format(Date(timeMillis))
+private fun formatGroupDate(timeMillis: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(timeMillis))
 
 @Composable
 private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
