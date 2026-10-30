@@ -963,7 +963,9 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
                             Spacer(Modifier.weight(1f))
                             Text("${dayEntries.size} 笔", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                         }
-                        dayEntries.forEach { entry -> DismissibleEntry(entry, onDelete, onEdit) }
+                        dayEntries.forEach { entry ->
+                            key(entry.id) { DismissibleEntry(entry, onDelete, onEdit) }
+                        }
                     }
                 }
             }
@@ -976,7 +978,15 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DismissibleEntry(entry: LedgerEntry, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit) {
-    val dismiss = rememberSwipeToDismissBoxState(confirmValueChange = { if (it == SwipeToDismissBoxValue.EndToStart) { onDelete(entry.id); true } else false })
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    val dismiss = rememberSwipeToDismissBoxState(
+        confirmValueChange = { it != SwipeToDismissBoxValue.StartToEnd }
+    )
+    LaunchedEffect(dismiss.currentValue) {
+        if (dismiss.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            currentOnDelete(entry.id)
+        }
+    }
     SwipeToDismissBox(
         state = dismiss,
         enableDismissFromStartToEnd = false,
