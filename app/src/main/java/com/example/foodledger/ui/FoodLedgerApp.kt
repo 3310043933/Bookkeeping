@@ -168,32 +168,14 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                     if (tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("全部记录", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            Box {
-                                AssistChip(onClick = { showRecordFilters = true }, label = { Text(if (categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL") "已筛选" else "筛选") }, leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) })
+                            IconButton(onClick = { showRecordFilters = true }) {
+                                BadgedBox(badge = {
+                                    if (searchQuery.isNotBlank() || categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL") Badge()
+                                }) { Icon(Icons.Default.Search, "搜索与分类筛选") }
                             }
                             Spacer(Modifier.width(6.dp))
                             AssistChip(onClick = { sortByEventDate = !sortByEventDate; filterPrefs.edit().putBoolean("records_sort_event_date", sortByEventDate).apply() }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
                         }
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                searchQuery = it
-                                filterPrefs.edit().putString("records_search_query", it).apply()
-                            },
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                            placeholder = { Text("搜索名称、备注、分类、金额或日期") },
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) IconButton(onClick = {
-                                    searchQuery = ""
-                                    filterPrefs.edit().remove("records_search_query").apply()
-                                }) { Icon(Icons.Default.Close, "清空搜索") }
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-                            shape = RoundedCornerShape(18.dp)
-                        )
                         val filtered = categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL" || searchQuery.isNotBlank()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(if (filtered) "匹配 ${shown.size} 笔" else "共 ${shown.size} 笔", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
@@ -202,9 +184,11 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                                 filterPrefs.edit().remove("records_search_query").remove("records_category").remove("records_type").remove("records_period").apply()
                             }) { Text("重置筛选") }
                         }
-                        if (categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL") Text(
-                            listOfNotNull(categoryFilter, when(recordType) { "INCOME" -> "收入"; "EXPENSE" -> "支出"; else -> null }, when(recordPeriod) { "MONTH" -> "本月"; "YEAR" -> "今年"; else -> null }).joinToString(" · "),
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary
+                        if (filtered) Text(
+                            listOfNotNull(searchQuery.takeIf { it.isNotBlank() }?.let { "关键词：$it" }, categoryFilter, when(recordType) { "INCOME" -> "收入"; "EXPENSE" -> "支出"; else -> null }, when(recordPeriod) { "MONTH" -> "本月"; "YEAR" -> "今年"; else -> null }).joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { showRecordFilters = true }
                         )
                         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                             val income = shown.filter { it.transactionType == "INCOME" }.sumOf { it.amount }
@@ -232,9 +216,27 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
 
     if (showRecordFilters) AlertDialog(
         onDismissRequest = { showRecordFilters = false },
-        title = { Text("筛选记录") },
+        title = { Text("搜索记录") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it; filterPrefs.edit().putString("records_search_query", it).apply() },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("关键词") },
+                    placeholder = { Text("名称、备注、金额或日期") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) IconButton(onClick = {
+                            searchQuery = ""; filterPrefs.edit().remove("records_search_query").apply()
+                        }) { Icon(Icons.Default.Close, "清空关键词") }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); showRecordFilters = false }),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Spacer(Modifier.height(12.dp))
                 Text("收支类型", fontWeight = FontWeight.Bold)
                 listOf("ALL" to "全部收支", "EXPENSE" to "支出", "INCOME" to "收入").forEach { (value, label) ->
                     FilterChip(selected = recordType == value, onClick = { recordType = value; filterPrefs.edit().putString("records_type", value).apply() }, label = { Text(label) })
@@ -250,7 +252,11 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { showRecordFilters = false }) { Text("查看结果") } }
+        confirmButton = { TextButton(onClick = { keyboard?.hide(); showRecordFilters = false }) { Text("查看结果") } },
+        dismissButton = { TextButton(onClick = {
+            searchQuery = ""; categoryFilter = null; recordType = "ALL"; recordPeriod = "ALL"
+            filterPrefs.edit().remove("records_search_query").remove("records_category").remove("records_type").remove("records_period").apply()
+        }) { Text("重置") } }
     )
     if (showBackgroundJobs) BackgroundJobsDialog(state.backgroundJobs, vm::retryBackgroundJob, vm::removeBackgroundJob) { showBackgroundJobs = false }
 
