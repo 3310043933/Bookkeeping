@@ -1135,7 +1135,20 @@ private fun AddEntrySheet(
                     label = { Text("日期") },
                     readOnly = true,
                     singleLine = true,
-                    trailingIcon = { IconButton({ showDatePicker = true }) { Icon(Icons.Default.CalendarMonth, "选择日期") } }
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                date = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
+                                val utcDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                                utcDateFormat.parse(date)?.time?.let {
+                                    datePickerState.selectedDateMillis = it
+                                    datePickerState.displayedMonthMillis = it
+                                }
+                                error = null
+                            }) { Text("今天") }
+                            IconButton({ showDatePicker = true }) { Icon(Icons.Default.CalendarMonth, "选择日期") }
+                        }
+                    }
                 )
             }
             item {
