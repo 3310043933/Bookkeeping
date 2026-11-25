@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.foodledger"
         minSdk = 23
         targetSdk = 36
-        versionCode = 31
-        versionName = "3.10"
+        versionCode = 32
+        versionName = "3.11"
     }
 
     buildFeatures { compose = true }
@@ -42,4 +42,7 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.mockito:mockito-core:5.14.2")
+    testImplementation("org.json:json:20240303")
 }

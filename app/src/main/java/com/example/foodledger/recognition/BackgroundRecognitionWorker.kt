@@ -10,6 +10,7 @@ import com.example.foodledger.data.LedgerEntry
 import com.example.foodledger.data.LedgerRepository
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 
 class BackgroundRecognitionWorker(
     appContext: Context,
@@ -19,7 +20,10 @@ class BackgroundRecognitionWorker(
         val imageUris = inputData.getStringArray(KEY_IMAGES)?.toList().orEmpty()
         val transactionType = inputData.getString(KEY_TRANSACTION_TYPE) ?: "EXPENSE"
         val provider = runCatching { ModelProvider.valueOf(inputData.getString(KEY_PROVIDER).orEmpty()) }.getOrDefault(ModelProvider.OPENAI)
-        if (imageUris.isEmpty()) return Result.failure(errorData("没有可识别的图片"))
+        if (imageUris.isEmpty()) return Result.success(errorData("没有可识别的图片"))
+        val repository = LedgerRepository(applicationContext)
+        val saved = repository.load().count { it.sourceTaskId == id.toString() }
+        if (saved > 0) return Result.success(Data.Builder().putInt(KEY_RESULT_COUNT, saved).build())
 
         val settings = ModelSettingsRepository(applicationContext)
         val categories = CategoryRepository(applicationContext).load()
@@ -31,7 +35,6 @@ class BackgroundRecognitionWorker(
             )
             require(results.isNotEmpty()) { "模型没有返回有效记录" }
             val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
-            val repository = LedgerRepository(applicationContext)
             val now = System.currentTimeMillis()
             val added = results.mapIndexed { index, item ->
                 LedgerEntry(
@@ -40,10 +43,10 @@ class BackgroundRecognitionWorker(
                     meal = item.title, amount = item.amount,
                     category = item.secondaryCategory, primaryCategory = item.primaryCategory,
                     secondaryCategory = item.secondaryCategory, transactionType = transactionType,
-                    note = item.description, imageUris = imageUris
+                    note = item.description, imageUris = imageUris, sourceTaskId = id.toString()
                 )
             }
-            repository.save(added + repository.load())
+            repository.save(added + repository.load(), durable = true)
             val first = results.first()
             RequestLogRepository(applicationContext).add(ModelRequestLog(
                 id = started, timestamp = started, provider = provider.displayName,
@@ -53,6 +56,7 @@ class BackgroundRecognitionWorker(
             ))
             Result.success(Data.Builder().putInt(KEY_RESULT_COUNT, results.size).build())
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             val message = error.message ?: "识别失败，请检查网络和 Key"
             RequestLogRepository(applicationContext).add(ModelRequestLog(
                 id = started, timestamp = started, provider = provider.displayName,
@@ -60,7 +64,8 @@ class BackgroundRecognitionWorker(
                 prompt = FoodRecognitionService.buildPrompt(prompt, categories), response = "",
                 error = message, durationMs = System.currentTimeMillis() - started
             ))
-            Result.failure(errorData(message))
+            // A model error finishes this item without cancelling the rest of the serial queue.
+            Result.success(errorData(message))
         }
     }
 

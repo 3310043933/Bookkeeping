@@ -127,6 +127,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                     ,onAddRecurringRule = vm::addRecurringRule
                     ,onToggleRecurringRule = vm::toggleRecurringRule
                     ,onDeleteRecurringRule = vm::deleteRecurringRule
+                    ,onExportBackup = vm::exportBackup
+                    ,onImportBackup = vm::restoreBackup
                 )
             }
         }
@@ -214,6 +216,12 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
         }
     }
 
+    if (state.backupBusy) AlertDialog(
+        onDismissRequest = {},
+        title = { Text("正在处理备份") },
+        text = { Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(24.dp)); Spacer(Modifier.width(12.dp)); Text("正在处理账目和图片，请稍候…") } },
+        confirmButton = {}
+    )
     if (showRecordFilters) AlertDialog(
         onDismissRequest = { showRecordFilters = false },
         title = { Text("搜索记录") },
@@ -308,7 +316,7 @@ private fun BackgroundJobsDialog(jobs: List<BackgroundRecognitionJob>, onRetry: 
                 Card(colors=CardDefaults.cardColors(containerColor=when(job.status){BackgroundJobStatus.FAILED->MaterialTheme.colorScheme.errorContainer;BackgroundJobStatus.SUCCESS->Color(0xFFE1F3DF);else->MaterialTheme.colorScheme.primaryContainer.copy(alpha=.5f)})){Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically){
                     when(job.status){BackgroundJobStatus.RUNNING->CircularProgressIndicator(Modifier.size(22.dp),strokeWidth=2.dp);BackgroundJobStatus.QUEUED->Icon(Icons.Default.Schedule,null);BackgroundJobStatus.SUCCESS->Icon(Icons.Default.CheckCircle,null,tint=Color(0xFF2E7D32));BackgroundJobStatus.FAILED->Icon(Icons.Default.Error,null,tint=MaterialTheme.colorScheme.error)}
                     Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(job.provider.displayName,fontWeight=FontWeight.SemiBold);Text("${job.imageUris.size} 张图片 · ${job.message}",style=MaterialTheme.typography.bodySmall)}
-                    if(job.status==BackgroundJobStatus.FAILED)TextButton({onRetry(job.id)}){Text("重试")};if(job.status!=BackgroundJobStatus.RUNNING)IconButton({onRemove(job.id)}){Icon(Icons.Default.DeleteOutline,"删除")}
+                    if(job.status==BackgroundJobStatus.FAILED)TextButton({onRetry(job.id)}){Text("重试")};if(job.status==BackgroundJobStatus.SUCCESS || job.status==BackgroundJobStatus.FAILED)IconButton({onRemove(job.id)}){Icon(Icons.Default.DeleteOutline,"删除任务记录")}
                 }}}
             }}
         }}
@@ -328,7 +336,9 @@ private fun AppDrawer(
     onPermanentlyDelete: (Long) -> Unit,
     onAddRecurringRule: (String, Double, String, String, String, String, Int) -> Unit,
     onToggleRecurringRule: (Long, Boolean) -> Unit,
-    onDeleteRecurringRule: (Long) -> Unit
+    onDeleteRecurringRule: (Long) -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onImportBackup: (Uri) -> Unit
 ) {
     var section by remember { mutableIntStateOf(-1) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -358,11 +368,15 @@ private fun AppDrawer(
             onClick = { section = 5 }, icon = { Icon(Icons.Default.EventRepeat, null) }, modifier = Modifier.padding(horizontal = 12.dp)
         )
         NavigationDrawerItem(
+            label = { Text("备份与恢复") }, selected = section == 6,
+            onClick = { section = 6 }, icon = { Icon(Icons.Default.Backup, null) }, modifier = Modifier.padding(horizontal = 12.dp)
+        )
+        NavigationDrawerItem(
             label = { Text("回收站") }, selected = section == 4,
             onClick = { section = 4 }, icon = { BadgedBox(badge = { if (state.entries.any { it.deletedAt > 0L }) Badge { Text(state.entries.count { it.deletedAt > 0L }.toString()) } }) { Icon(Icons.Default.DeleteOutline, null) } }, modifier = Modifier.padding(horizontal = 12.dp)
         )
       } else {
-        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(8.dp)){IconButton({section=-1}){Icon(Icons.Default.ArrowBack,"返回设置菜单")};Text(when(section){0->"模型 Key 设置";1->"模型请求记录";2->"识别指令设置";3->"分类管理";4->"回收站";else->"自动记账"},style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
+        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(8.dp)){IconButton({section=-1}){Icon(Icons.Default.ArrowBack,"返回设置菜单")};Text(when(section){0->"模型 Key 设置";1->"模型请求记录";2->"识别指令设置";3->"分类管理";4->"回收站";6->"备份与恢复";else->"自动记账"},style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
         HorizontalDivider()
         Box(Modifier.weight(1f)) {
             when (section) {
@@ -371,11 +385,40 @@ private fun AppDrawer(
                 2 -> PromptSettingsContent(state.recognitionPrompt, state.categories, onSavePrompt)
                 3 -> CategorySettingsContent(state, onAddCategory, onDeletePrimary, onDeleteSecondary)
                 4 -> RecycleBinContent(state.entries.filter { it.deletedAt > 0L }, onRestore, onPermanentlyDelete)
+                6 -> BackupContent(state, onExportBackup, onImportBackup)
                 else -> RecurringRulesContent(state, onAddRecurringRule, onToggleRecurringRule, onDeleteRecurringRule)
             }
         }
       }
     }
+}
+
+@Composable
+private fun BackupContent(state: LedgerUiState, onExport: (Uri) -> Unit, onImport: (Uri) -> Unit) {
+    var pendingRestore by remember { mutableStateOf<Uri?>(null) }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let(onExport) }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> pendingRestore = uri }
+    val canOperate = !state.backupBusy && !state.recognizing && state.backgroundJobs.none { it.status == BackgroundJobStatus.QUEUED || it.status == BackgroundJobStatus.RUNNING }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("给账本留一份副本", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("包含全部账目（含回收站）、原始图片、一级/二级分类、自动记账规则和识别指令。备份不包含 API Key、模型请求日志和本机后台任务。")
+        Text("当前共 ${state.entries.size} 笔记录、${state.entries.flatMap { it.imageUris }.distinct().size} 张图片", color = MaterialTheme.colorScheme.secondary)
+        Button(onClick = { export.launch("简记账备份-${SimpleDateFormat("yyyy-MM-dd-HHmmss", Locale.CHINA).format(Date())}.zip") }, enabled = canOperate, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.UploadFile, null); Spacer(Modifier.width(8.dp)); Text("导出备份")
+        }
+        OutlinedButton(onClick = { import.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) }, enabled = canOperate, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Restore, null); Spacer(Modifier.width(8.dp)); Text("从文件恢复")
+        }
+        Text("恢复将替换当前账目、分类、自动记账规则及识别指令，保留本机 API Key。建议先导出当前备份。文件内包含账目与图片，请妥善保存。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        if (!canOperate && !state.backupBusy) Text("请等待前台或后台识别任务完成后操作。", color = MaterialTheme.colorScheme.primary)
+        if (state.backupMessage.isNotBlank()) Text(state.backupMessage, fontWeight = FontWeight.SemiBold)
+    }
+    pendingRestore?.let { uri -> AlertDialog(
+        onDismissRequest = { pendingRestore = null }, title = { Text("恢复并替换当前账本？") },
+        text = { Text("备份校验通过后将覆盖当前数据，不会合并。现有 API Key 不受影响。请确认已备份当前账本。") },
+        confirmButton = { TextButton(onClick = { pendingRestore = null; onImport(uri) }) { Text("确认恢复") } },
+        dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("取消") } }
+    ) }
 }
 
 @Composable

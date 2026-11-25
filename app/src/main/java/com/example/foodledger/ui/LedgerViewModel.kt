@@ -29,6 +29,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.example.foodledger.data.BackupManager
 import java.io.File
 import java.util.UUID
 
@@ -50,7 +53,9 @@ data class LedgerUiState(
     val requestLogs: List<ModelRequestLog> = emptyList(),
     val categories: Map<String, List<String>> = emptyMap(),
     val backgroundJobs: List<BackgroundRecognitionJob> = emptyList(),
-    val recurringRules: List<RecurringRule> = emptyList()
+    val recurringRules: List<RecurringRule> = emptyList(),
+    val backupBusy: Boolean = false,
+    val backupMessage: String = ""
 )
 
 enum class BackgroundJobStatus { QUEUED, RUNNING, SUCCESS, FAILED }
@@ -75,16 +80,51 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val recurringRuleRepository = RecurringRuleRepository(application)
     private val recurringRuleEngine = RecurringRuleEngine(application)
     private val imageDirectory = File(application.filesDir, "ledger_images").apply { mkdirs() }
-    private val initialEntries = run { recurringRuleEngine.applyDueRules(); migrateEntryImages(repository.load()) }
+    private val jobRepository = BackgroundJobRepository(application)
+    private val initialEntries = run { BackupManager(application).recoverInterruptedRestore(); recurringRuleEngine.applyDueRules(); migrateEntryImages(repository.load()) }
     private val _state = MutableStateFlow(LedgerUiState(
         entries = initialEntries,
         selectedProvider = settings.selectedProvider(),
         providerKeys = ModelProvider.entries.associateWith(settings::getKey),
         recognitionPrompt = settings.recognitionPrompt(),
-        requestLogs = requestLogRepository.load(), categories = categoryRepository.load(), recurringRules = recurringRuleRepository.load()
+        requestLogs = requestLogRepository.load(), categories = categoryRepository.load(), recurringRules = recurringRuleRepository.load(),
+        backgroundJobs = jobRepository.load()
     ))
     val state: StateFlow<LedgerUiState> = _state.asStateFlow()
     private val workManager = WorkManager.getInstance(application)
+    private val workObservers = mutableMapOf<String, Pair<androidx.lifecycle.LiveData<WorkInfo?>, Observer<WorkInfo?>>>()
+
+    init {
+        _state.value.backgroundJobs.filter { it.status == BackgroundJobStatus.QUEUED || it.status == BackgroundJobStatus.RUNNING }
+            .forEach { observeBackgroundWork(it.id, restoring = true) }
+    }
+
+    fun exportBackup(uri: Uri) = runBackupOperation {
+        val result = BackupManager(app).export(uri)
+        "备份成功：${result.first} 笔记录、${result.second} 张图片"
+    }
+
+    fun restoreBackup(uri: Uri) = runBackupOperation {
+        val count = BackupManager(app).restore(uri)
+        "恢复成功：$count 笔记录"
+    }
+
+    private fun runBackupOperation(operation: () -> String) {
+        if (_state.value.backupBusy) return
+        if (_state.value.recognizing || _state.value.backgroundJobs.any { it.status == BackgroundJobStatus.QUEUED || it.status == BackgroundJobStatus.RUNNING }) {
+            _state.value = _state.value.copy(backupMessage = "请等待识别任务完成后再备份或恢复")
+            return
+        }
+        _state.value = _state.value.copy(backupBusy = true, backupMessage = "")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching(operation) }
+            _state.value = _state.value.copy(
+                backupBusy = false, backupMessage = result.getOrElse { "操作失败：${it.message}" },
+                entries = repository.load(), categories = categoryRepository.load(), recurringRules = recurringRuleRepository.load(),
+                recognitionPrompt = settings.recognitionPrompt()
+            )
+        }
+    }
 
     fun setImages(images: List<Uri>) {
         _state.value = _state.value.copy(selectedImages = images.map(::persistImage).distinct())
@@ -96,7 +136,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun recognizeImages(autoSave: Boolean = false, transactionType: String = "EXPENSE") {
         val images = _state.value.selectedImages
-        if (images.isEmpty() || _state.value.recognizing) return
+        if (images.isEmpty() || _state.value.recognizing || _state.value.backupBusy) return
         viewModelScope.launch {
             _state.value = _state.value.copy(recognizing = true, recognitionError = "")
             val started = System.currentTimeMillis()
@@ -141,7 +181,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun enqueueBackgroundRecognition(transactionType: String) {
         val current = _state.value
-        if (current.selectedImages.isEmpty()) return
+        if (current.selectedImages.isEmpty() || current.backupBusy) return
         val request = OneTimeWorkRequestBuilder<BackgroundRecognitionWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInputData(workDataOf(
@@ -155,34 +195,61 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             transactionType = transactionType,
             provider = current.selectedProvider
         )
-        _state.value = current.copy(selectedImages = emptyList(), backgroundJobs = current.backgroundJobs + job)
+        val jobs = current.backgroundJobs + job
+        jobRepository.save(jobs)
+        _state.value = current.copy(selectedImages = emptyList(), backgroundJobs = jobs)
         workManager.enqueueUniqueWork(BackgroundRecognitionWorker.UNIQUE_QUEUE, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         observeBackgroundWork(request.id.toString())
     }
 
     fun retryBackgroundJob(id: String) {
+        if (_state.value.backupBusy) return
         val failed = _state.value.backgroundJobs.firstOrNull { it.id == id && it.status == BackgroundJobStatus.FAILED } ?: return
-        _state.value = _state.value.copy(selectedImages = failed.imageUris.map(Uri::parse), backgroundJobs = _state.value.backgroundJobs.filterNot { it.id == id })
+        val saved = repository.load().filter { it.sourceTaskId == id }
+        if (saved.isNotEmpty()) {
+            _state.value = _state.value.copy(entries = repository.load())
+            updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.SUCCESS, message = "已自动保存 ${saved.size} 条", resultCount = saved.size) }
+            return
+        }
+        val selected = _state.value.selectedProvider
+        _state.value = _state.value.copy(selectedImages = failed.imageUris.map(Uri::parse), selectedProvider = failed.provider)
         enqueueBackgroundRecognition(failed.transactionType)
+        _state.value = _state.value.copy(selectedProvider = selected)
+        removeBackgroundJob(id)
     }
 
     fun removeBackgroundJob(id: String) {
-        _state.value = _state.value.copy(backgroundJobs = _state.value.backgroundJobs.filterNot { it.id == id && it.status != BackgroundJobStatus.RUNNING })
+        val jobs = _state.value.backgroundJobs.filterNot { it.id == id && (it.status == BackgroundJobStatus.SUCCESS || it.status == BackgroundJobStatus.FAILED) }
+        jobRepository.save(jobs)
+        _state.value = _state.value.copy(backgroundJobs = jobs)
     }
 
-    private fun observeBackgroundWork(id: String) {
+    private fun observeBackgroundWork(id: String, restoring: Boolean = false) {
         val uuid = runCatching { UUID.fromString(id) }.getOrNull() ?: return
         val liveData = workManager.getWorkInfoByIdLiveData(uuid)
         lateinit var observer: Observer<WorkInfo?>
         observer = Observer { info ->
+            if (info == null && restoring) {
+                val saved = repository.load().count { it.sourceTaskId == id }
+                updateBackgroundJob(id) {
+                    if (saved > 0) it.copy(status = BackgroundJobStatus.SUCCESS, message = "已自动保存 $saved 条", resultCount = saved)
+                    else it.copy(status = BackgroundJobStatus.FAILED, message = "系统中未找到任务，请重新请求")
+                }
+                liveData.removeObserver(observer)
+                workObservers.remove(id)
+            }
             if (info != null) {
                 when (info.state) {
                     WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.QUEUED, message = "等待网络或前序任务") }
                     WorkInfo.State.RUNNING -> updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.RUNNING, message = "后台识别中，可切换应用") }
                     WorkInfo.State.SUCCEEDED -> {
                         val count = info.outputData.getInt(BackgroundRecognitionWorker.KEY_RESULT_COUNT, 0)
+                        val error = info.outputData.getString(BackgroundRecognitionWorker.KEY_ERROR)
                         _state.value = _state.value.copy(entries = migrateEntryImages(repository.load()), requestLogs = requestLogRepository.load())
-                        updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.SUCCESS, message = "已自动保存 $count 条", resultCount = count) }
+                        updateBackgroundJob(id) {
+                            if (error != null) it.copy(status = BackgroundJobStatus.FAILED, message = error)
+                            else it.copy(status = BackgroundJobStatus.SUCCESS, message = "已自动保存 $count 条", resultCount = count)
+                        }
                     }
                     WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
                         val message = info.outputData.getString(BackgroundRecognitionWorker.KEY_ERROR) ?: "后台识别失败，可点击重试"
@@ -190,14 +257,23 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         updateBackgroundJob(id) { it.copy(status = BackgroundJobStatus.FAILED, message = message) }
                     }
                 }
-                if (info.state.isFinished) liveData.removeObserver(observer)
+                if (info.state.isFinished) { liveData.removeObserver(observer); workObservers.remove(id) }
             }
         }
+        workObservers[id] = liveData to observer
         liveData.observeForever(observer)
     }
 
     private fun updateBackgroundJob(id: String, update: (BackgroundRecognitionJob) -> BackgroundRecognitionJob) {
-        _state.value = _state.value.copy(backgroundJobs = _state.value.backgroundJobs.map { if (it.id == id) update(it) else it })
+        val jobs = _state.value.backgroundJobs.map { if (it.id == id) update(it) else it }
+        jobRepository.save(jobs)
+        _state.value = _state.value.copy(backgroundJobs = jobs)
+    }
+
+    override fun onCleared() {
+        workObservers.values.forEach { (data, observer) -> data.removeObserver(observer) }
+        workObservers.clear()
+        super.onCleared()
     }
 
     fun selectProvider(provider: ModelProvider) {
@@ -337,7 +413,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val updated = _state.value.entries.filterNot { it.id == id }
         repository.save(updated)
         _state.value = _state.value.copy(entries = updated)
-        val stillUsed = updated.flatMap { it.imageUris }.toSet()
+        val stillUsed = (updated.flatMap { it.imageUris } + _state.value.backgroundJobs.flatMap { it.imageUris }).toSet()
         removed?.imageUris?.filterNot { it in stillUsed }?.forEach(::deleteInternalImage)
     }
 

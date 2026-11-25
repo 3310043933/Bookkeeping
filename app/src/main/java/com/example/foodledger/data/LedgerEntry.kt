@@ -12,5 +12,6 @@ data class LedgerEntry(
     val transactionType: String = "EXPENSE",
     val note: String,
     val imageUris: List<String> = emptyList(),
-    val deletedAt: Long = 0L
+    val deletedAt: Long = 0L,
+    val sourceTaskId: String = ""
 )

@@ -24,12 +24,13 @@ class LedgerRepository(context: Context) {
                 transactionType = item.optString("transactionType", "EXPENSE"),
                 note = item.optString("note"),
                 imageUris = List(photos.length()) { photos.getString(it) },
-                deletedAt = item.optLong("deletedAt", 0L)
+                deletedAt = item.optLong("deletedAt", 0L),
+                sourceTaskId = item.optString("sourceTaskId")
             )
         }
     }.getOrDefault(emptyList())
 
-    fun save(entries: List<LedgerEntry>) {
+    fun save(entries: List<LedgerEntry>, durable: Boolean = false) {
         val array = JSONArray()
         entries.forEach { entry ->
             array.put(JSONObject().apply {
@@ -45,8 +46,10 @@ class LedgerRepository(context: Context) {
                 put("note", entry.note)
                 put("imageUris", JSONArray(entry.imageUris))
                 put("deletedAt", entry.deletedAt)
+                put("sourceTaskId", entry.sourceTaskId)
             })
         }
-        prefs.edit().putString("entries", array.toString()).apply()
+        val editor = prefs.edit().putString("entries", array.toString())
+        if (durable) check(editor.commit()) { "账目写入失败" } else editor.apply()
     }
 }

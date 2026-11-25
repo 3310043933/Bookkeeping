@@ -5,12 +5,13 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-class RecurringRuleEngine(context: Context) {
+class RecurringRuleEngine(private val context: Context) {
     private val rules = RecurringRuleRepository(context)
     private val ledger = LedgerRepository(context)
     private val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).apply { isLenient = false }
 
-    fun applyDueRules(): Int = synchronized(lock) {
+    fun applyDueRules(): Int = synchronized(BackupManager.dataLock) {
+        BackupManager(context).recoverInterruptedRestore()
         val currentRules = rules.load()
         if (currentRules.isEmpty()) return@synchronized 0
         val today = dayStart(Calendar.getInstance())
@@ -48,5 +49,4 @@ class RecurringRuleEngine(context: Context) {
     }
 
     private fun dayStart(value: Calendar) = value.apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
-    companion object { private val lock = Any() }
 }
