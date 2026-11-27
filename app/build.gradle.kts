@@ -12,7 +12,7 @@ android {
         applicationId = "com.example.foodledger"
         minSdk = 23
         targetSdk = 36
-        versionCode = 32
+        versionCode = providers.gradleProperty("ciVersionCode").orNull?.toInt() ?: 32
         versionName = "3.11"
     }
 

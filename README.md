@@ -2,7 +2,40 @@
 
 一个使用 Kotlin + Jetpack Compose 编写的本地记账应用，最低支持 Android 6.0（API 23）。
 
-## 已实现
+## GitHub 自动编译和下载
+
+推送到 `master` 或 `main` 后，`.github/workflows/android-release.yml` 自动执行单元测试、构建 release APK、固定证书签名、签名校验，创建草稿并上传 APK 与 SHA-256 文件后正式发布 GitHub Release。也可以在 Actions 页面手动运行。首次发布成功后，固定下载链接：
+
+[下载最新 APK](https://github.com/3310043933/Bookkeeping/releases/latest/download/SimpleLedger.apk)
+
+在仓库 Settings → Secrets and variables → Actions 中创建以下四个 Repository secrets：
+
+| Secret 名称 | 应填写内容 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | 签名证书文件（`.jks` 或 `.keystore`）的 Base64 编码，不是文件路径 |
+| `ANDROID_KEYSTORE_PASSWORD` | 证书的 Store password |
+| `ANDROID_KEY_ALIAS` | 证书中的 Key alias（密钥别名） |
+| `ANDROID_KEY_PASSWORD` | 该别名对应的 Key password；与证书密码相同时也需要填写 |
+
+仅创建一个任意名称的 Secret（例如 `MYSELF`）不足以配置此工作流。Secret 值不要提交到源码或发到聊天里；证书原文件也需要自行备份。GitHub 的 `GITHUB_TOKEN` 自动提供，不需要另建个人访问令牌。
+
+Windows 可将证书编码后直接复制到剪贴板，再粘贴到 `ANDROID_KEYSTORE_BASE64` 的 Secret 值中（将下面路径替换成真实证书路径）：
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes('D:\path\signing.jks')) | Set-Clipboard
+```
+
+也可以在项目目录运行 `powershell -ExecutionPolicy Bypass -File .\scripts\Prepare-GitHubSigning.ps1 -KeystorePath 'D:\path\signing.jks'`。脚本只把编码复制到剪贴板，不显示证书内容，也不生成含密码的文件。
+
+设置入口：[仓库 Actions Secrets](https://github.com/3310043933/Bookkeeping/settings/secrets/actions)。工作流已经声明 `contents: write` 用来创建 Release，无需额外创建 Token。若仓库或组织策略禁用 Actions，需要先由仓库管理员启用。
+
+首次发布：补齐四项 Secrets → `git push origin master` → 打开 [Actions](https://github.com/3310043933/Bookkeeping/actions) → 等待绿色成功状态 → 在 [Releases](https://github.com/3310043933/Bookkeeping/releases/latest) 下载 `SimpleLedger.apk`。如果缺少 Secrets，检查步骤会直接提示缺少的名称，不会发布未签名安装包。
+
+发布标题自动填为“简记账 · 构建 #编号”，标签为 `build-编号-重试次数`，说明来自 `.github/release-notes.md`。需要手动发版时，也可把相同说明作为 Release 描述，选择包含本次代码的分支，并上传**已签名且验证通过**的 `SimpleLedger.apk`；不要把未签名 APK 当作安装包发布。
+
+自动构建的 Android versionCode 使用 `100000 + GitHub run number`，用于后续覆盖升级。每次成功构建创建独立 Release 并标记为最新，附件始终命名 `SimpleLedger.apk`。如果旧手机安装的是此前的 debug 签名版本，新证书与旧签名不同就无法直接覆盖：先用应用内备份保存账目，再迁移安装并恢复，切勿未备份就卸载。
+
+## 功能列表
 
 - 记录每天消费了什么、金额、分类和备注，也支持收入记录
 - 今日消费合计、今日记录与全部记录

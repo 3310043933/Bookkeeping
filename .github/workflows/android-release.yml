@@ -1,0 +1,119 @@
+name: Build and publish Android APK
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Check signing configuration
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing repository Secret: $name. See README for setup."
+              exit 1
+            fi
+          done
+
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Test and build unsigned release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Every workflow run has an increasing Android version code.
+          bash ./gradlew --no-daemon testDebugUnitTest assembleRelease -PciVersionCode=$((100000 + GITHUB_RUN_NUMBER))
+
+      - name: Decode signing certificate
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: python
+        run: |
+          import base64, os, pathlib
+          target = pathlib.Path(os.environ['RUNNER_TEMP']) / 'ledger-signing.jks'
+          value = ''.join(os.environ['ANDROID_KEYSTORE_BASE64'].split())
+          try:
+              data = base64.b64decode(value, validate=True)
+          except ValueError:
+              raise SystemExit('ANDROID_KEYSTORE_BASE64 must contain the Base64-encoded keystore file.')
+          if not data:
+              raise SystemExit('The decoded keystore is empty.')
+          target.write_bytes(data)
+          target.chmod(0o600)
+
+      - name: Sign and verify APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p dist
+          "$tools/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/ledger-aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/ledger-signing.jks" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out dist/SimpleLedger.apk "$RUNNER_TEMP/ledger-aligned.apk"
+          "$tools/apksigner" verify --verbose dist/SimpleLedger.apk
+          "$tools/zipalign" -c -P 16 4 dist/SimpleLedger.apk
+          (cd dist && sha256sum SimpleLedger.apk > SimpleLedger.apk.sha256)
+
+      - name: Publish downloadable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          cp .github/release-notes.md "$RUNNER_TEMP/release-notes.txt"
+          printf '\n\n构建编号：%s\n源码提交：%s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" >> "$RUNNER_TEMP/release-notes.txt"
+          gh release create "$tag" --draft \
+            --target "$GITHUB_SHA" --title "简记账 · 构建 #${GITHUB_RUN_NUMBER}" \
+            --notes-file "$RUNNER_TEMP/release-notes.txt"
+          gh release upload "$tag" dist/SimpleLedger.apk dist/SimpleLedger.apk.sha256
+          gh release edit "$tag" --draft=false --latest
+          printf '### APK 已发布\n\n[下载最新版](https://github.com/%s/releases/latest/download/SimpleLedger.apk)\n' "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary signing certificate
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "$RUNNER_TEMP/ledger-signing.jks"
