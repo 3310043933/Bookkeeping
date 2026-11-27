@@ -33,6 +33,24 @@ Windows 可将证书编码后直接复制到剪贴板，再粘贴到 `ANDROID_KE
 
 发布标题自动填为“简记账 · 构建 #编号”，标签为 `build-编号-重试次数`，说明来自 `.github/release-notes.md`。需要手动发版时，也可把相同说明作为 Release 描述，选择包含本次代码的分支，并上传**已签名且验证通过**的 `SimpleLedger.apk`；不要把未签名 APK 当作安装包发布。
 
+### 本机固定签名与填写向导
+
+本机正式签名资料保存在源码目录之外的 `D:\p\signing\SimpleLedger`。`simpleledger-release.keystore` 是正式证书，`signing-credentials.clixml` 是使用当前 Windows 用户 DPAPI 加密的密码，`simpleledger-public.cer` 是可公开的证书。不要删除或重新生成正式签名，否则旧版本无法直接覆盖更新。加密密码文件只能由当前 Windows 用户在当前系统解密；换电脑或重装系统前，请从向导中把密码另外保存到自己的安全位置，并备份证书原文件。
+
+在本项目目录打开 PowerShell，运行：
+
+也可以直接双击 `scripts/Configure-GitHubSigning.cmd` 启动相同向导。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Setup-GitHubSigning.ps1
+```
+
+打开仓库 Secrets 页面，按向导每次提示的 NAME 新建一项，并把剪贴板内容粘贴到 Secret 输入框。四项值会依次自动复制，密码不会显示在终端或聊天中。原有 `MYSELF` 可以保留，但本工作流不使用它。
+
+如已安装并登录 GitHub CLI，可运行 `powershell -ExecutionPolicy Bypass -File .\scripts\Setup-GitHubSigning.ps1 -Mode Upload`，将四项数据直接上传到 `3310043933/Bookkeeping`，无需手工逐个粘贴。
+
+`scripts/New-ReleaseSigning.ps1` 用于首次生成证书，默认拒绝覆盖已有签名；本机已生成，不要再次生成。`scripts/Sign-ReleaseApk.ps1` 可对本地 unsigned release APK 做 16KB 对齐、固定签名和验证，用于手动上传 Release；签名文件与产物均放在源码目录之外。
+
 自动构建的 Android versionCode 使用 `100000 + GitHub run number`，用于后续覆盖升级。每次成功构建创建独立 Release 并标记为最新，附件始终命名 `SimpleLedger.apk`。如果旧手机安装的是此前的 debug 签名版本，新证书与旧签名不同就无法直接覆盖：先用应用内备份保存账目，再迁移安装并恢复，切勿未备份就卸载。
 
 ## 功能列表
