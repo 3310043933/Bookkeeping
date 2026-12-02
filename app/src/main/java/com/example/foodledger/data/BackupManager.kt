@@ -6,10 +6,13 @@ import com.example.foodledger.recognition.ModelSettingsRepository
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+
+data class BackupExportResult(val entryCount: Int, val imageCount: Int, val missingImageCount: Int, val affectedEntryCount: Int)
 
 /** Portable backup: no API keys, request logs, or device-specific WorkManager tasks. */
 class BackupManager(private val context: Context) {
@@ -29,7 +32,7 @@ class BackupManager(private val context: Context) {
         check(prefs("backup_journal").edit().clear().commit())
     }
 
-    fun export(destination: Uri): Pair<Int, Int> = synchronized(dataLock) {
+    fun export(destination: Uri): BackupExportResult = synchronized(dataLock) {
         val entries = JSONArray(prefs("food_ledger").getString("entries", "[]"))
         val categories = JSONObject().apply { CategoryRepository(context).load().forEach { (name, values) -> put(name, JSONArray(values)) } }
         val rules = JSONArray(prefs("recurring_rules").getString("rules", "[]"))
@@ -38,38 +41,93 @@ class BackupManager(private val context: Context) {
             val photos = entries.getJSONObject(i).optJSONArray("imageUris") ?: JSONArray()
             for (j in 0 until photos.length()) images.getOrPut(photos.getString(j)) { "images/${UUID.randomUUID()}.bin" }
         }
-        val manifest = JSONObject().put("format", "simple-ledger-backup").put("version", 1)
-            .put("createdAt", System.currentTimeMillis()).put("entries", entries).put("categories", categories)
-            .put("rules", rules).put("prompt", ModelSettingsRepository(context).recognitionPrompt())
-            .put("images", JSONObject(images as Map<*, *>))
+        require(images.size < 20000) { "备份图片数量超过当前支持范围" }
+        val staging = File(context.cacheDir, "backup-images-${UUID.randomUUID()}").apply { check(mkdirs()) { "无法创建备份缓存，请检查存储空间" } }
         val archive = File.createTempFile("ledger-backup-", ".zip", context.cacheDir)
         try {
+            val available = linkedMapOf<String, String>()
+            val missing = linkedSetOf<String>()
+            var imageBytes = 0L
+            images.forEach { (source, name) ->
+                val target = File(staging, name.substringAfter('/'))
+                if (stageImage(source, target, 1024L * 1024 * 1024 - imageBytes)) {
+                    available[source] = name
+                    imageBytes += target.length()
+                } else {
+                    target.delete()
+                    missing += source
+                }
+            }
+            val missingEntries = linkedMapOf<String, MutableList<Long>>()
+            var affectedEntryCount = 0
+            for (i in 0 until entries.length()) {
+                val item = entries.getJSONObject(i)
+                val photos = item.optJSONArray("imageUris") ?: JSONArray()
+                val kept = JSONArray()
+                val lost = JSONArray()
+                for (j in 0 until photos.length()) {
+                    val source = photos.getString(j)
+                    if (source in missing) {
+                        lost.put(source)
+                        missingEntries.getOrPut(source) { mutableListOf() }.add(item.getLong("id"))
+                    } else kept.put(source)
+                }
+                item.put("imageUris", kept)
+                if (lost.length() > 0) { item.put("missingImageUris", lost); affectedEntryCount++ }
+            }
+            val missingImages = JSONArray()
+            missing.forEach { source -> missingImages.put(JSONObject().put("sourceUri", source)
+                .put("entryIds", JSONArray(missingEntries[source].orEmpty().distinct()))
+                .put("reason", "原图已失效、丢失或无读取权限")) }
+            val manifest = JSONObject().put("format", "simple-ledger-backup").put("version", 1)
+                .put("createdAt", System.currentTimeMillis()).put("entries", entries).put("categories", categories)
+                .put("rules", rules).put("prompt", ModelSettingsRepository(context).recognitionPrompt())
+                .put("images", JSONObject(available as Map<*, *>)).put("missingImages", missingImages)
             val manifestBytes = manifest.toString().toByteArray(Charsets.UTF_8)
-            require(manifestBytes.size <= 32 * 1024 * 1024 && images.size < 20000) { "备份数据量超过当前支持范围" }
-            var totalBytes = manifestBytes.size.toLong()
+            require(manifestBytes.size <= 32 * 1024 * 1024) { "备份数据量超过当前支持范围" }
+            require(imageBytes + manifestBytes.size <= 1024L * 1024 * 1024) { "备份原始数据超过 1GB" }
             ZipOutputStream(archive.outputStream().buffered()).use { zip ->
                 zip.putNextEntry(ZipEntry("manifest.json"))
                 zip.write(manifestBytes); zip.closeEntry()
-                images.forEach { (source, name) ->
+                available.values.forEach { name ->
                     zip.putNextEntry(ZipEntry(name))
-                    val input = context.contentResolver.openInputStream(Uri.parse(source))
-                        ?: error("无法读取图片，备份未完成")
-                    input.use { sourceInput ->
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val size = sourceInput.read(buffer)
-                            if (size < 0) break
-                            totalBytes += size
-                            require(totalBytes <= 1024L * 1024 * 1024) { "备份原始数据超过 1GB" }
-                            zip.write(buffer, 0, size)
-                        }
-                    }; zip.closeEntry()
+                    File(staging, name.substringAfter('/')).inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
                 }
             }
             val output = context.contentResolver.openOutputStream(destination, "wt") ?: error("无法写入备份文件")
             output.use { target -> archive.inputStream().use { it.copyTo(target) } }
-            entries.length() to images.size
-        } finally { archive.delete() }
+            BackupExportResult(entries.length(), available.size, missing.size, affectedEntryCount)
+        } finally { archive.delete(); staging.deleteRecursively() }
+    }
+
+    private class UnreadableImage(cause: Throwable) : IOException(cause)
+
+    /** Only source-read failures are skipped. Cache/destination write failures still fail export. */
+    private fun stageImage(source: String, target: File, budget: Long): Boolean {
+        val input = try { context.contentResolver.openInputStream(Uri.parse(source)) }
+            catch (_: IOException) { return false }
+            catch (_: SecurityException) { return false }
+            catch (_: IllegalArgumentException) { return false }
+            ?: return false
+        try {
+            target.outputStream().use { output ->
+                val buffer = ByteArray(8192)
+                var bytes = 0L
+                while (true) {
+                    val size = try { input.read(buffer) }
+                        catch (error: IOException) { throw UnreadableImage(error) }
+                        catch (error: SecurityException) { throw UnreadableImage(error) }
+                    if (size < 0) break
+                    bytes += size
+                    require(bytes <= budget) { "备份原始数据超过 1GB" }
+                    output.write(buffer, 0, size)
+                }
+            }
+            return target.length() > 0
+        } catch (_: UnreadableImage) {
+            return false
+        } finally { runCatching { input.close() } }
     }
 
     fun restore(source: Uri): Int = synchronized(dataLock) {

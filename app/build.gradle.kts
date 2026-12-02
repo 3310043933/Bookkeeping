@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.foodledger"
         minSdk = 23
         targetSdk = 36
-        versionCode = providers.gradleProperty("ciVersionCode").orNull?.toInt() ?: 33
-        versionName = "3.12"
+        versionCode = providers.gradleProperty("ciVersionCode").orNull?.toInt() ?: 34
+        versionName = "3.13"
     }
 
     buildFeatures { compose = true }

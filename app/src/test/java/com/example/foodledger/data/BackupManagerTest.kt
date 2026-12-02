@@ -16,6 +16,10 @@ import org.junit.Test
 import org.mockito.Mockito.*
 import org.mockito.MockedStatic
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.util.zip.ZipInputStream
@@ -92,7 +96,7 @@ class BackupManagerTest {
         RecurringRuleRepository(context).save(listOf(rule))
         val archive = File(root, "backup.zip")
         val manager = BackupManager(context)
-        assertEquals(1 to 1, manager.export(uri(archive.toURI().toString())))
+        assertEquals(BackupExportResult(1, 1, 0, 0), manager.export(uri(archive.toURI().toString())))
         ZipInputStream(archive.inputStream()).use { zip ->
             assertEquals("manifest.json", zip.nextEntry.name)
             assertFalse(zip.readBytes().toString(Charsets.UTF_8).contains("secret-do-not-export"))
@@ -150,7 +154,7 @@ class BackupManagerTest {
     @Test fun emptyLedgerBackupIsValid() {
         val archive = File(root, "empty.zip")
         val manager = BackupManager(context)
-        assertEquals(0 to 0, manager.export(uri(archive.toURI().toString())))
+        assertEquals(BackupExportResult(0, 0, 0, 0), manager.export(uri(archive.toURI().toString())))
         assertEquals(0, manager.restore(uri(archive.toURI().toString())))
         assertTrue(LedgerRepository(context).load().isEmpty())
     }
@@ -167,5 +171,88 @@ class BackupManagerTest {
         assertEquals(jobs, BackgroundJobRepository(context).load())
         BackgroundJobRepository(context).save(jobs.drop(1))
         assertEquals(jobs.drop(1), BackgroundJobRepository(context).load())
+    }
+
+    @Test fun missingOriginalIsReportedAndAllRecordsStillRestoreWithoutChangingSourceLedger() {
+        val photo = File(root, "available.jpg").apply { writeBytes(byteArrayOf(2, 4, 6)) }
+        val available = photo.toURI().toString()
+        val missing = File(root, "deleted.jpg").toURI().toString()
+        val records = listOf(
+            LedgerEntry(id = 1, meal = "包含两张图", amount = 8.0, category = "其他", note = "保留备注", imageUris = listOf(available, missing)),
+            LedgerEntry(id = 2, meal = "失效图片", amount = 9.0, category = "其他", note = "", imageUris = listOf(missing)),
+            LedgerEntry(id = 3, meal = "正常图片", amount = 10.0, category = "其他", note = "", imageUris = listOf(available))
+        )
+        LedgerRepository(context).save(records)
+        val archive = File(root, "partial-photos.zip")
+        val manager = BackupManager(context)
+        assertEquals(BackupExportResult(3, 1, 1, 2), manager.export(uri(archive.toURI().toString())))
+        assertEquals(records, LedgerRepository(context).load())
+        ZipInputStream(archive.inputStream()).use { zip ->
+            assertEquals("manifest.json", zip.nextEntry.name)
+            val manifest = JSONObject(zip.readBytes().toString(Charsets.UTF_8))
+            assertEquals(1, manifest.getJSONArray("missingImages").length())
+            assertEquals(2, manifest.getJSONArray("missingImages").getJSONObject(0).getJSONArray("entryIds").length())
+            assertEquals(missing, manifest.getJSONArray("entries").getJSONObject(0).getJSONArray("missingImageUris").getString(0))
+        }
+        photo.delete()
+        assertEquals(3, manager.restore(uri(archive.toURI().toString())))
+        val restored = LedgerRepository(context).load()
+        assertEquals(records.map { it.meal }, restored.map { it.meal })
+        assertEquals(records.map { it.amount }, restored.map { it.amount })
+        assertEquals("保留备注", restored[0].note)
+        assertEquals(1, restored[0].imageUris.size)
+        assertTrue(restored[1].imageUris.isEmpty())
+        assertArrayEquals(byteArrayOf(2, 4, 6), File(java.net.URI(restored[0].imageUris.single())).readBytes())
+    }
+
+    @Test fun deletedPhotoPickerUriDoesNotBlockLedgerBackup() {
+        val source = "content://media/picker/0/com.android.providers.media.photopicker/media/1000034803"
+        doAnswer { call ->
+            val value = call.getArgument<Uri>(0).toString()
+            if (value == source) throw FileNotFoundException("File not found for uri: $source")
+            File(java.net.URI(value)).inputStream()
+        }.`when`(resolver).openInputStream(any(Uri::class.java))
+        val record = LedgerEntry(id = 1, meal = "相册源图已删除", amount = 3.0, category = "其他", note = "", imageUris = listOf(source))
+        LedgerRepository(context).save(listOf(record))
+        val archive = File(root, "picker.zip")
+        assertEquals(BackupExportResult(1, 0, 1, 1), BackupManager(context).export(uri(archive.toURI().toString())))
+        assertEquals(listOf(record), LedgerRepository(context).load())
+        assertEquals(1, BackupManager(context).restore(uri(archive.toURI().toString())))
+        assertEquals(record.meal, LedgerRepository(context).load().single().meal)
+    }
+
+    @Test fun revokedImagePermissionIsReportedInsteadOfFailingExport() {
+        doThrow(SecurityException("permission revoked")).`when`(resolver).openInputStream(any(Uri::class.java))
+        LedgerRepository(context).save(listOf(LedgerEntry(id = 1, meal = "权限失效", amount = 1.0, category = "其他", note = "", imageUris = listOf("content://media/photo/1"))))
+        val archive = File(root, "permission.zip")
+        assertEquals(BackupExportResult(1, 0, 1, 1), BackupManager(context).export(uri(archive.toURI().toString())))
+    }
+
+    @Test fun sourceReadFailureDoesNotLeavePartialImageInArchive() {
+        val failingSource = object : InputStream() {
+            var attempts = 0
+            override fun read(): Int = throw IOException("read failed")
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (attempts++ == 0) { buffer[offset] = 42; return 1 }
+                throw IOException("image stream disappeared")
+            }
+        }
+        doReturn(failingSource).`when`(resolver).openInputStream(any(Uri::class.java))
+        LedgerRepository(context).save(listOf(LedgerEntry(id = 1, meal = "读取中断", amount = 1.0, category = "其他", note = "", imageUris = listOf("content://media/photo/2"))))
+        val archive = File(root, "interrupted-photo.zip")
+        assertEquals(BackupExportResult(1, 0, 1, 1), BackupManager(context).export(uri(archive.toURI().toString())))
+        ZipInputStream(archive.inputStream()).use { zip ->
+            assertEquals("manifest.json", zip.nextEntry.name)
+            assertEquals(0, JSONObject(zip.readBytes().toString(Charsets.UTF_8)).getJSONObject("images").length())
+            assertNull(zip.nextEntry)
+        }
+    }
+
+    @Test fun outputWriteFailureStillFailsAndCleansBackupCache() {
+        val output = object : OutputStream() { override fun write(value: Int) { throw IOException("destination full") } }
+        doReturn(output).`when`(resolver).openOutputStream(any(Uri::class.java), anyString())
+        val failure = runCatching { BackupManager(context).export(uri(File(root, "unwritable.zip").toURI().toString())) }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertTrue(context.cacheDir.listFiles().orEmpty().none { it.name.startsWith("backup-images-") || it.name.startsWith("ledger-backup-") })
     }
 }

@@ -403,7 +403,8 @@ private fun BackupContent(state: LedgerUiState, onExport: (Uri) -> Unit, onImpor
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("给账本留一份副本", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("包含全部账目（含回收站）、原始图片、一级/二级分类、自动记账规则和识别指令。备份不包含 API Key、模型请求日志和本机后台任务。")
-        Text("当前共 ${state.entries.size} 笔记录、${state.entries.flatMap { it.imageUris }.distinct().size} 张图片", color = MaterialTheme.colorScheme.secondary)
+        Text("当前共 ${state.entries.size} 笔记录、${state.entries.flatMap { it.imageUris }.distinct().size} 个图片关联", color = MaterialTheme.colorScheme.secondary)
+        Text("历史图片若已失效，会保留全部账目、备份可读取的图片，并在结果中提示缺失数量。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         Button(onClick = { export.launch("简记账备份-${SimpleDateFormat("yyyy-MM-dd-HHmmss", Locale.CHINA).format(Date())}.zip") }, enabled = canOperate, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.UploadFile, null); Spacer(Modifier.width(8.dp)); Text("导出备份")
         }

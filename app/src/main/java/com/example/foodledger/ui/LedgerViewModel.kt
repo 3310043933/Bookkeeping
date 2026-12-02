@@ -101,7 +101,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun exportBackup(uri: Uri) = runBackupOperation {
         val result = BackupManager(app).export(uri)
-        "备份成功：${result.first} 笔记录、${result.second} 张图片"
+        if (result.missingImageCount == 0) "备份成功：${result.entryCount} 笔记录、${result.imageCount} 张图片"
+        else "账目备份已完成：${result.entryCount} 笔记录、${result.imageCount} 张可用图片。\n注意：${result.missingImageCount} 张原图已失效或无权限（涉及 ${result.affectedEntryCount} 笔记录），未包含在备份中；缺失信息已记录在备份清单。原账目未修改。"
     }
 
     fun restoreBackup(uri: Uri) = runBackupOperation {
