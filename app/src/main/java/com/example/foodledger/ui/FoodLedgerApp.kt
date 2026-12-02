@@ -55,7 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.example.foodledger.data.LedgerEntry
-import com.example.foodledger.data.weeklyStatistics
+import com.example.foodledger.data.monthlyWeeklyStatistics
 import com.example.foodledger.data.RecurringRule
 import com.example.foodledger.recognition.ModelProvider
 import com.example.foodledger.recognition.RecognitionResult
@@ -620,34 +620,62 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
         }
         if (range == 2) {
             item {
-                Text(if (includeIncome && includeExpense) "每周收支" else if (includeIncome) "每周收入" else "每周消费", style = MaterialTheme.typography.titleMedium)
-                Text("按周一至周日汇总，仅计算所选年份内的日期；点击查看本周明细", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                Text(if (includeIncome && includeExpense) "月度周收支" else if (includeIncome) "月度周收入" else "月度周消费", style = MaterialTheme.typography.titleMedium)
+                Text("左侧为所属周合计；周一决定月份，月初非周一的日期归上月。跨年周仅计算本年部分。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
-            val weeks = weeklyStatistics(list, calendarYear)
-            items(weeks, key = { "week-${it.startMillis}" }) { week ->
-                val expanded = expandedWeek == week.startMillis
+            val months = monthlyWeeklyStatistics(list, calendarYear).filter { it.year == calendarYear || it.entryCount > 0 }
+            items(months, key = { "month-weeks-${it.year}-${it.month}" }) { month ->
                 Surface(
-                    onClick = { expandedWeek = if (expanded) null else week.startMillis },
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .35f),
                     shape = RoundedCornerShape(16.dp)
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("第 ${week.number} 周", fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.weight(1f))
-                            Text("${week.entries.size} 笔", style = MaterialTheme.typography.labelMedium)
-                            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "展开或收起周明细", Modifier.size(20.dp))
+                    Column(Modifier.fillMaxWidth().padding(10.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(.9f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(if (month.year == calendarYear) "${month.month}月" else "${month.year}年12月", fontWeight = FontWeight.Bold)
+                                Text(if (month.year == calendarYear) "所属周合计" else "跨年周 · 本年部分", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                if (includeIncome) {
+                                    Text("收入", style = MaterialTheme.typography.labelSmall)
+                                    Text("+¥%.2f".format(month.income), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Color(0xFF2E7D32))
+                                }
+                                if (includeExpense) {
+                                    Text("支出", style = MaterialTheme.typography.labelSmall)
+                                    Text("-¥%.2f".format(month.expense), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                }
+                                Text("${month.entryCount} 笔", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                month.weeks.chunked(2).forEach { row ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        row.forEach { week ->
+                                            val selected = expandedWeek == week.startMillis
+                                            Surface(
+                                                onClick = { expandedWeek = if (selected) null else week.startMillis },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                                border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+                                            ) {
+                                                Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Text("第 ${week.number} 周", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                                    val formatter = SimpleDateFormat("MM-dd", Locale.CHINA)
+                                                    Text("${formatter.format(Date(week.startMillis))}\n至 ${formatter.format(Date(week.endExclusive - 1))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                                    if (includeIncome) Text("+¥%.2f".format(week.income), style = MaterialTheme.typography.labelMedium, color = Color(0xFF2E7D32))
+                                                    if (includeExpense) Text("-¥%.2f".format(week.expense), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
                         }
-                        val formatter = SimpleDateFormat("MM-dd", Locale.CHINA)
-                        Text("${formatter.format(Date(week.startMillis))} 至 ${formatter.format(Date(week.endExclusive - 1))}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            if (includeIncome) Text("收入 +¥%.2f".format(week.income), color = Color(0xFF2E7D32))
-                            if (includeExpense) Text("支出 -¥%.2f".format(week.expense), color = MaterialTheme.colorScheme.primary)
-                        }
-                        if (expanded) {
+                        val selectedWeek = month.weeks.firstOrNull { it.startMillis == expandedWeek }
+                        if (selectedWeek != null) {
                             HorizontalDivider()
-                            if (week.entries.isEmpty()) Text("本周暂无符合条件的记录", style = MaterialTheme.typography.bodySmall)
-                            week.entries.sortedWith(compareByDescending<LedgerEntry> { it.transactionDate }.thenByDescending { it.createdAt }).forEach { entry ->
+                            Text("第 ${selectedWeek.number} 周 · ${selectedWeek.entries.size} 笔明细", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            if (selectedWeek.entries.isEmpty()) Text("本周暂无符合条件的记录", style = MaterialTheme.typography.bodySmall)
+                            selectedWeek.entries.sortedWith(compareByDescending<LedgerEntry> { it.transactionDate }.thenByDescending { it.createdAt }).forEach { entry ->
                                 Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(entry.meal, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)

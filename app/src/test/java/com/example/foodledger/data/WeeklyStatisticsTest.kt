@@ -54,4 +54,62 @@ class WeeklyStatisticsTest {
         assertNotEquals(weeks.indexOfFirst { it.entries.any { e -> e.transactionDate == sunday } }, weeks.indexOfFirst { it.entries.any { e -> e.transactionDate == monday } })
         assertTrue(weeks.any { it.startMillis == monday })
     }
+
+    @Test fun firstMondayStartsMonthWeekOneAndEarlierDaysBelongToPreviousMonth() {
+        val records = listOf(
+            entry(date(2026, 3, 1), 5.0), entry(date(2026, 3, 2), 10.0),
+            entry(date(2026, 3, 30), 20.0), entry(date(2026, 4, 1), 30.0),
+            entry(date(2026, 4, 5), 40.0), entry(date(2026, 4, 6), 50.0)
+        )
+        val weeks = weeklyStatistics(records, 2026, zone)
+        val sunday = weeks.single { it.entries.any { e -> e.transactionDate == date(2026, 3, 1) } }
+        assertEquals(2, sunday.ownerMonth)
+        assertEquals(4, sunday.number)
+        val firstMarchWeek = weeks.single { it.startMillis == date(2026, 3, 2) }
+        assertEquals(3, firstMarchWeek.ownerMonth)
+        assertEquals(1, firstMarchWeek.number)
+        val boundaryWeek = weeks.single { it.startMillis == date(2026, 3, 30) }
+        assertEquals(3, boundaryWeek.ownerMonth)
+        assertEquals(5, boundaryWeek.number)
+        assertEquals(90.0, boundaryWeek.expense, .001)
+        val groups = monthlyWeeklyStatistics(records, 2026, zone)
+        assertEquals(5.0, groups.single { it.year == 2026 && it.month == 2 }.expense, .001)
+        assertEquals(100.0, groups.single { it.year == 2026 && it.month == 3 }.expense, .001)
+        assertEquals(50.0, groups.single { it.year == 2026 && it.month == 4 }.expense, .001)
+        assertEquals(1, weeks.single { it.startMillis == date(2026, 4, 6) }.number)
+    }
+
+    @Test fun monthlyWeekTotalsMatchYearAndCarryInDoesNotLoseJanuaryRecords() {
+        val records = listOf(
+            entry(date(2025, 12, 31), 999.0), entry(date(2026, 1, 1), 5.0),
+            entry(date(2026, 1, 4), 7.0), entry(date(2026, 1, 5), 11.0),
+            entry(date(2026, 2, 1), 13.0), entry(date(2026, 2, 2), 17.0),
+            entry(date(2026, 12, 31), 19.0), entry(date(2027, 1, 1), 999.0),
+            entry(date(2026, 1, 1), 100.0, "INCOME"), entry(date(2026, 1, 2), 999.0, deletedAt = 1)
+        )
+        val groups = monthlyWeeklyStatistics(records, 2026, zone)
+        val carry = groups.single { it.year == 2025 && it.month == 12 }
+        assertEquals(12.0, carry.expense, .001)
+        assertEquals(100.0, carry.income, .001)
+        assertEquals(5, carry.weeks.single().number)
+        assertEquals(date(2026, 1, 1), carry.weeks.single().startMillis)
+        assertEquals(24.0, groups.single { it.year == 2026 && it.month == 1 }.expense, .001)
+        assertEquals(72.0, groups.sumOf { it.expense }, .001)
+        assertEquals(100.0, groups.sumOf { it.income }, .001)
+        assertEquals(7, groups.sumOf { it.entryCount })
+        val incomeOnly = monthlyWeeklyStatistics(records.filter { it.transactionType == "INCOME" }, 2026, zone)
+        assertEquals(0.0, incomeOnly.sumOf { it.expense }, .001)
+        assertEquals(100.0, incomeOnly.sumOf { it.income }, .001)
+    }
+
+    @Test fun eachMonthContainsWeeksNumberedFromItsFirstMonday() {
+        listOf(2012, 2024, 2026, 2027).forEach { year ->
+            val months = monthlyWeeklyStatistics(emptyList(), year, zone).filter { it.year == year }
+            assertEquals((1..12).toList(), months.map { it.month })
+            months.forEach { month ->
+                assertEquals((1..month.weeks.size).toList(), month.weeks.map { it.number })
+                month.weeks.forEach { week -> assertEquals(month.month, week.ownerMonth); assertEquals(year, week.ownerYear) }
+            }
+        }
+    }
 }
