@@ -154,7 +154,8 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                 }
             },
             floatingActionButton = {
-                ExtendedFloatingActionButton(onClick = { showAdd = true }, icon = { Icon(Icons.Default.Add, "记一笔") }, text = { Text("记一笔", fontWeight = FontWeight.SemiBold) })
+                if (tab == 1) SmallFloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, "记一笔") }
+                else ExtendedFloatingActionButton(onClick = { showAdd = true }, icon = { Icon(Icons.Default.Add, "记一笔") }, text = { Text("记一笔", fontWeight = FontWeight.SemiBold) })
             }
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
@@ -168,37 +169,39 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                         (categoryFilter == null || it.primaryCategory == categoryFilter) && it.matchesSearch(searchQuery) &&
                             (recordType == "ALL" || it.transactionType == recordType) && matchesRecordPeriod(it.transactionDate, recordPeriod)
                     }
-                    if (tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    if (tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        val filtered = categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL" || searchQuery.isNotBlank()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("全部记录", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Column(Modifier.weight(1f)) {
+                                Text("全部记录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(if (filtered) "匹配 ${shown.size} 笔" else "共 ${shown.size} 笔", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                            }
                             IconButton(onClick = { showRecordFilters = true }) {
                                 BadgedBox(badge = {
                                     if (searchQuery.isNotBlank() || categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL") Badge()
                                 }) { Icon(Icons.Default.Search, "搜索与分类筛选") }
                             }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(2.dp))
                             AssistChip(onClick = { sortByEventDate = !sortByEventDate; filterPrefs.edit().putBoolean("records_sort_event_date", sortByEventDate).apply() }, label = { Text(if (sortByEventDate) "按事件日期" else "按添加时间") }, leadingIcon = { Icon(Icons.Default.Sort, null, Modifier.size(18.dp)) })
                         }
-                        val filtered = categoryFilter != null || recordType != "ALL" || recordPeriod != "ALL" || searchQuery.isNotBlank()
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (filtered) "匹配 ${shown.size} 笔" else "共 ${shown.size} 笔", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                            if (filtered) TextButton(onClick = {
+                        if (filtered) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                listOfNotNull(searchQuery.takeIf { it.isNotBlank() }?.let { "关键词：$it" }, categoryFilter, when(recordType) { "INCOME" -> "收入"; "EXPENSE" -> "支出"; else -> null }, when(recordPeriod) { "MONTH" -> "本月"; "YEAR" -> "今年"; else -> null }).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).clickable { showRecordFilters = true }
+                            )
+                            TextButton(onClick = {
                                 searchQuery = ""; categoryFilter = null; recordType = "ALL"; recordPeriod = "ALL"
                                 filterPrefs.edit().remove("records_search_query").remove("records_category").remove("records_type").remove("records_period").apply()
-                            }) { Text("重置筛选") }
+                            }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("重置", style = MaterialTheme.typography.labelMedium) }
                         }
-                        if (filtered) Text(
-                            listOfNotNull(searchQuery.takeIf { it.isNotBlank() }?.let { "关键词：$it" }, categoryFilter, when(recordType) { "INCOME" -> "收入"; "EXPENSE" -> "支出"; else -> null }, when(recordPeriod) { "MONTH" -> "本月"; "YEAR" -> "今年"; else -> null }).joinToString(" · "),
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable { showRecordFilters = true }
-                        )
-                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f), modifier = Modifier.fillMaxWidth()) {
                             val income = shown.filter { it.transactionType == "INCOME" }.sumOf { it.amount }
                             val expense = shown.filter { it.transactionType != "INCOME" }.sumOf { it.amount }
-                            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                 listOf("收入" to income, "支出" to expense, "结余" to income - expense).forEach { (label, amount) ->
-                                    Column { Text(label, style = MaterialTheme.typography.labelMedium); Text("¥%.2f".format(amount), fontWeight = FontWeight.SemiBold) }
+                                    Column { Text(label, style = MaterialTheme.typography.labelSmall); Text("¥%.2f".format(amount), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
                                 }
                             }
                         }
@@ -209,7 +212,7 @@ fun FoodLedgerApp(vm: LedgerViewModel = viewModel()) {
                         transitionSpec = { (fadeIn(tween(220)) + slideInHorizontally { it / 10 }).togetherWith(fadeOut(tween(150)) + slideOutHorizontally { -it / 10 }) },
                         label = "主页切换"
                     ) { selectedTab ->
-                        if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize(), groupByEventDate = selectedTab == 1 && sortByEventDate, emptyTitle = if(selectedTab == 1) "没有找到记录" else "今天还没有记录", emptyHint = if(selectedTab == 1) "试试更短的关键词，或重置筛选条件" else "点右下角开始记一笔")
+                        if(selectedTab==2) StatisticsView(activeEntries, Modifier.fillMaxSize()) else EntryList(shown, vm::delete, { entry -> editingEntry=entry; vm.setImages(entry.imageUris.map(Uri::parse)); showAdd=true }, Modifier.fillMaxSize(), groupByEventDate = selectedTab == 1 && sortByEventDate, emptyTitle = if(selectedTab == 1) "没有找到记录" else "今天还没有记录", emptyHint = if(selectedTab == 1) "试试更短的关键词，或重置筛选条件" else "点右下角开始记一笔", compact = selectedTab == 1)
                     }
                 }
                 BackgroundRecognitionQueue(state.backgroundJobs, { showBackgroundJobs = true }, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp))
@@ -1036,7 +1039,7 @@ private fun SummaryCard(total: Double, count: Int) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit, modifier: Modifier = Modifier, groupByEventDate: Boolean = false, emptyTitle: String = "今天还没有记录", emptyHint: String = "点右下角开始记一笔") {
+private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit, modifier: Modifier = Modifier, groupByEventDate: Boolean = false, emptyTitle: String = "今天还没有记录", emptyHint: String = "点右下角开始记一笔", compact: Boolean = false) {
     if (entries.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1050,8 +1053,8 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
     }
     LazyColumn(
         modifier,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = if (compact) 12.dp else 16.dp, end = if (compact) 12.dp else 16.dp, top = if (compact) 6.dp else 12.dp, bottom = if (compact) 76.dp else 100.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp)
     ) {
         if (groupByEventDate) {
             val groups = entries.groupBy { eventDateKey(it.transactionDate) }.toList()
@@ -1059,32 +1062,32 @@ private fun EntryList(entries: List<LedgerEntry>, onDelete: (Long) -> Unit, onEd
                 val dayExpense = dayEntries.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .32f),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.padding(if (compact) 6.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(formatGroupDate(dateKey), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                            Spacer(Modifier.width(10.dp))
+                            Text(formatGroupDate(dateKey), style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.width(if (compact) 6.dp else 10.dp))
                             Text("共消费 ¥%.2f".format(dayExpense), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.weight(1f))
                             Text("${dayEntries.size} 笔", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                         }
                         dayEntries.forEach { entry ->
-                            key(entry.id) { DismissibleEntry(entry, onDelete, onEdit) }
+                            key(entry.id) { DismissibleEntry(entry, onDelete, onEdit, compact) }
                         }
                     }
                 }
             }
         } else items(entries, key = { it.id }) { entry ->
-            DismissibleEntry(entry, onDelete, onEdit)
+            DismissibleEntry(entry, onDelete, onEdit, compact)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DismissibleEntry(entry: LedgerEntry, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit) {
+private fun DismissibleEntry(entry: LedgerEntry, onDelete: (Long) -> Unit, onEdit: (LedgerEntry) -> Unit, compact: Boolean = false) {
     val currentOnDelete by rememberUpdatedState(onDelete)
     val dismiss = rememberSwipeToDismissBoxState(
         confirmValueChange = { it != SwipeToDismissBoxValue.StartToEnd }
@@ -1097,8 +1100,8 @@ private fun DismissibleEntry(entry: LedgerEntry, onDelete: (Long) -> Unit, onEdi
     SwipeToDismissBox(
         state = dismiss,
         enableDismissFromStartToEnd = false,
-        backgroundContent = { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.error, RoundedCornerShape(20.dp)).padding(16.dp), contentAlignment = Alignment.CenterEnd) { Icon(Icons.Default.Delete, "删除", tint = Color.White) } }
-    ) { EntryCard(entry, onEdit) }
+        backgroundContent = { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.error, RoundedCornerShape(if (compact) 12.dp else 20.dp)).padding(if (compact) 10.dp else 16.dp), contentAlignment = Alignment.CenterEnd) { Icon(Icons.Default.Delete, "删除", tint = Color.White) } }
+    ) { EntryCard(entry, onEdit, compact) }
 }
 
 private fun eventDateKey(timeMillis: Long): Long = Calendar.getInstance().apply {
@@ -1109,29 +1112,29 @@ private fun eventDateKey(timeMillis: Long): Long = Calendar.getInstance().apply 
 private fun formatGroupDate(timeMillis: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(timeMillis))
 
 @Composable
-private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit) {
+private fun EntryCard(entry: LedgerEntry, onEdit: (LedgerEntry) -> Unit, compact: Boolean = false) {
     val cardColor = if (entry.transactionType == "INCOME") Color(0xFFF0F8EE) else Color(0xFFFFF1EB)
     val cardBorder = if (entry.transactionType == "INCOME") Color(0xFFD6EAD2) else Color(0xFFF4DCD2)
     Card(
         onClick={onEdit(entry)},
         modifier=Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(if (compact) 12.dp else 20.dp),
         colors = CardDefaults.cardColors(containerColor = cardColor),
         border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).background(if(entry.transactionType=="INCOME") Color(0xFFE1F3DF) else MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
-                Icon(if(entry.transactionType=="INCOME") Icons.Default.SouthWest else Icons.Default.RestaurantMenu, null, tint = if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary)
+        Row(Modifier.padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 8.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(if (compact) 32.dp else 48.dp).background(if(entry.transactionType=="INCOME") Color(0xFFE1F3DF) else MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(if (compact) 10.dp else 15.dp)), contentAlignment = Alignment.Center) {
+                Icon(if(entry.transactionType=="INCOME") Icons.Default.SouthWest else Icons.Default.RestaurantMenu, null, modifier = Modifier.size(if (compact) 18.dp else 24.dp), tint = if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary)
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
             Column(Modifier.weight(1f)) {
-                Text(entry.meal, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${entry.primaryCategory} / ${entry.secondaryCategory} · ${formatDate(entry.transactionDate)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                Text(entry.meal, style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${entry.primaryCategory} / ${entry.secondaryCategory} · ${formatDate(entry.transactionDate)}" + if (compact && entry.imageUris.isNotEmpty()) " · ${entry.imageUris.size} 图" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, maxLines = if (compact) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                 if (entry.note.isNotBlank()) Text(entry.note, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                if (entry.imageUris.isNotEmpty()) Text("${entry.imageUris.size} 张图片", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                if (!compact && entry.imageUris.isNotEmpty()) Text("${entry.imageUris.size} 张图片", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
-            Surface(color = if(entry.transactionType=="INCOME") Color(0xFFE1F3DF) else MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(10.dp)) { Text("${if(entry.transactionType=="INCOME") "+" else "-"}¥ %.2f".format(entry.amount), Modifier.padding(horizontal=9.dp,vertical=6.dp), fontWeight = FontWeight.Bold, color=if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary) }
+            Surface(color = if(entry.transactionType=="INCOME") Color(0xFFE1F3DF) else MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(if (compact) 8.dp else 10.dp)) { Text("${if(entry.transactionType=="INCOME") "+" else "-"}¥ %.2f".format(entry.amount), Modifier.padding(horizontal=if (compact) 6.dp else 9.dp,vertical=if (compact) 4.dp else 6.dp), style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, color=if(entry.transactionType=="INCOME") Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary) }
         }
     }
 }
