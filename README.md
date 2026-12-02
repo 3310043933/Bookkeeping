@@ -31,7 +31,13 @@ Windows 可将证书编码后直接复制到剪贴板，再粘贴到 `ANDROID_KE
 
 首次发布：补齐四项 Secrets → `git push origin master` → 打开 [Actions](https://github.com/3310043933/Bookkeeping/actions) → 等待绿色成功状态 → 在 [Releases](https://github.com/3310043933/Bookkeeping/releases/latest) 下载 `SimpleLedger.apk`。如果缺少 Secrets，检查步骤会直接提示缺少的名称，不会发布未签名安装包。
 
-发布标题自动填为“简记账 · 构建 #编号”，标签为 `build-编号-重试次数`，说明来自 `.github/release-notes.md`。需要手动发版时，也可把相同说明作为 Release 描述，选择包含本次代码的分支，并上传**已签名且验证通过**的 `SimpleLedger.apk`；不要把未签名 APK 当作安装包发布。
+发布标题从 APK 版本自动生成，例如“简记账 v3.12 · 构建 #编号”，标签为 `build-编号-重试次数`，说明来自 `.github/release-notes.md` 并附带版本、构建编号及源码提交。需要手动发版时，也可把相同说明作为 Release 描述，选择包含本次代码的分支，并上传**已签名且验证通过**的 `SimpleLedger.apk`；不要把未签名 APK 当作安装包发布。
+
+参考“简验证”的配置，所有分支更新和 Pull Request 都会执行独立 `Source checks`，不需要发布 Secrets；推送主分支会额外执行签名发布。两个流程使用相同的固定版本工具和 Android SDK。发布前再次运行发布脚本测试，校验安装包、SHA-256、证书指纹和发布数据，创建草稿、上传四项附件后才标记为最新版。旧版 Release 不会被覆盖或删除；每次成功推送更新后，最新下载链接会自动指向新版本。
+
+Release 附件包括 `SimpleLedger.apk`、`SimpleLedger.apk.sha256`、`SIGNING_CERTIFICATE.txt`（公开证书指纹，不是私钥）和 `RELEASE_DATA.json`。发布失败时后续步骤停止；上传失败会保留草稿供检查，上一公开版本继续可用。工作流只读取本仓库的 `ANDROID_*` 签名 Secrets，不使用“简验证”的证书。
+
+发布脚本可用 `py -3 -m unittest discover -s tests -p test_release_publish.py -v` 在本地验证；测试使用合成 APK 和模拟 GitHub CLI，不访问真实仓库。
 
 ### 本机固定签名与填写向导
 

@@ -15,20 +15,23 @@ concurrency:
 jobs:
   release:
     if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6; same pin as JianVault
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5; same pin as JianVault
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
+
+      - name: Test release publication
+        run: python3 -m unittest discover -s tests -p 'test_release_publish.py' -v
 
       - name: Check signing configuration
         shell: bash
@@ -47,10 +50,10 @@ jobs:
           done
 
       - name: Prepare Android SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3; same pin as JianVault
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: 'false'
 
       - name: Test and build unsigned release
         shell: bash
@@ -91,25 +94,28 @@ jobs:
             --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --out dist/SimpleLedger.apk "$RUNNER_TEMP/ledger-aligned.apk"
-          "$tools/apksigner" verify --verbose dist/SimpleLedger.apk
+          "$tools/apksigner" verify --verbose --print-certs dist/SimpleLedger.apk > dist/SIGNING_CERTIFICATE.txt
           "$tools/zipalign" -c -P 16 4 dist/SimpleLedger.apk
-          (cd dist && sha256sum SimpleLedger.apk > SimpleLedger.apk.sha256)
+
+      - name: Prepare version and release data
+        id: metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/publish_github_release.py metadata --directory dist \
+            --build-tools "$ANDROID_HOME/build-tools/36.0.0" --commit "$GITHUB_SHA" \
+            --run-number "$GITHUB_RUN_NUMBER" --run-attempt "$GITHUB_RUN_ATTEMPT"
 
       - name: Publish downloadable release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          cp .github/release-notes.md "$RUNNER_TEMP/release-notes.txt"
-          printf '\n\n构建编号：%s\n源码提交：%s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" >> "$RUNNER_TEMP/release-notes.txt"
-          gh release create "$tag" --draft \
-            --target "$GITHUB_SHA" --title "简记账 · 构建 #${GITHUB_RUN_NUMBER}" \
-            --notes-file "$RUNNER_TEMP/release-notes.txt"
-          gh release upload "$tag" dist/SimpleLedger.apk dist/SimpleLedger.apk.sha256
-          gh release edit "$tag" --draft=false --latest
+          python3 scripts/publish_github_release.py publish --directory dist \
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --commit "$GITHUB_SHA"
           printf '### APK 已发布\n\n[下载最新版](https://github.com/%s/releases/latest/download/SimpleLedger.apk)\n' "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove temporary signing certificate

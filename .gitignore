@@ -18,3 +18,5 @@
 *signing-credentials*.clixml
 *.p12
 *.pfx
+__pycache__/
+*.py[cod]
