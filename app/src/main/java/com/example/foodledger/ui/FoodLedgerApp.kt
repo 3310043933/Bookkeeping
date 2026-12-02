@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.example.foodledger.data.LedgerEntry
+import com.example.foodledger.data.weeklyStatistics
 import com.example.foodledger.data.RecurringRule
 import com.example.foodledger.recognition.ModelProvider
 import com.example.foodledger.recognition.RecognitionResult
@@ -548,16 +549,17 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
     LaunchedEffect(Unit) {
         prefs.edit().putInt("stats_range", range).putInt("stats_period_offset", periodOffset).apply()
     }
-    val now = remember { Calendar.getInstance() }
-    var calendarYear by remember { mutableIntStateOf(prefs.getInt("stats_calendar_year", now.get(Calendar.YEAR))) }
-    var calendarMonth by remember { mutableIntStateOf(prefs.getInt("stats_calendar_month", now.get(Calendar.MONTH)).coerceIn(0, 11)) }
     val bounds = remember(range, periodOffset) { statisticsBounds(range, periodOffset) }
+    val displayedPeriod = remember(bounds) { Calendar.getInstance().apply { timeInMillis = bounds.first } }
+    val calendarYear = displayedPeriod.get(Calendar.YEAR)
+    val calendarMonth = displayedPeriod.get(Calendar.MONTH)
+    var expandedWeek by remember(bounds, includeIncome, includeExpense) { mutableStateOf<Long?>(null) }
     val selectedEntries = entries.filter { (includeIncome && it.transactionType == "INCOME") || (includeExpense && it.transactionType == "EXPENSE") }
     val list = selectedEntries.filter { it.transactionDate in bounds.first until bounds.second }
     val expense = list.filter { it.transactionType == "EXPENSE" }.sumOf { it.amount }
     val income = list.filter { it.transactionType == "INCOME" }.sumOf { it.amount }
 
-    LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(modifier, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(includeIncome, { if (includeExpense || !includeIncome) { includeIncome = !includeIncome; prefs.edit().putBoolean("stats_income", includeIncome).apply() } }, { Text("收入") }, leadingIcon = { if(includeIncome) Icon(Icons.Default.Check,null,Modifier.size(17.dp)) }, modifier=Modifier.weight(1f))
@@ -597,7 +599,7 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
                 }
             }
         }
-        item {
+        if (range == 1) item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -605,18 +607,55 @@ private fun StatisticsView(entries: List<LedgerEntry>, modifier: Modifier = Modi
                     }
                     Spacer(Modifier.height(16.dp))
                     SpendingCalendar(
-                            entries = selectedEntries,
+                            entries = list,
                             year = calendarYear,
-                            month = calendarMonth,
-                            onPrevious = {
-                                if (calendarMonth == 0) { calendarMonth = 11; calendarYear-- } else calendarMonth--
-                                prefs.edit().putInt("stats_calendar_year", calendarYear).putInt("stats_calendar_month", calendarMonth).apply()
-                            },
-                            onNext = {
-                                if (calendarMonth == 11) { calendarMonth = 0; calendarYear++ } else calendarMonth++
-                                prefs.edit().putInt("stats_calendar_year", calendarYear).putInt("stats_calendar_month", calendarMonth).apply()
-                            }
+                            month = calendarMonth
                         )
+                }
+            }
+        }
+        if (range == 2) {
+            item {
+                Text(if (includeIncome && includeExpense) "每周收支" else if (includeIncome) "每周收入" else "每周消费", style = MaterialTheme.typography.titleMedium)
+                Text("按周一至周日汇总，仅计算所选年份内的日期；点击查看本周明细", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            }
+            val weeks = weeklyStatistics(list, calendarYear)
+            items(weeks, key = { "week-${it.startMillis}" }) { week ->
+                val expanded = expandedWeek == week.startMillis
+                Surface(
+                    onClick = { expandedWeek = if (expanded) null else week.startMillis },
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .35f),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("第 ${week.number} 周", fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.weight(1f))
+                            Text("${week.entries.size} 笔", style = MaterialTheme.typography.labelMedium)
+                            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "展开或收起周明细", Modifier.size(20.dp))
+                        }
+                        val formatter = SimpleDateFormat("MM-dd", Locale.CHINA)
+                        Text("${formatter.format(Date(week.startMillis))} 至 ${formatter.format(Date(week.endExclusive - 1))}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            if (includeIncome) Text("收入 +¥%.2f".format(week.income), color = Color(0xFF2E7D32))
+                            if (includeExpense) Text("支出 -¥%.2f".format(week.expense), color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (expanded) {
+                            HorizontalDivider()
+                            if (week.entries.isEmpty()) Text("本周暂无符合条件的记录", style = MaterialTheme.typography.bodySmall)
+                            week.entries.sortedWith(compareByDescending<LedgerEntry> { it.transactionDate }.thenByDescending { it.createdAt }).forEach { entry ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(entry.meal, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("${if (entry.transactionType == "INCOME") "+" else "-"}¥%.2f".format(entry.amount))
+                                    }
+                                    Text("${SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(entry.transactionDate))} · ${entry.primaryCategory} / ${entry.secondaryCategory}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                                    if (entry.note.isNotBlank()) Text(entry.note, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -729,7 +768,7 @@ private fun BalanceLineChart(entries: List<LedgerEntry>, range: Int) {
 }
 
 @Composable
-private fun SpendingCalendar(entries: List<LedgerEntry>, year: Int, month: Int, onPrevious: () -> Unit, onNext: () -> Unit) {
+private fun SpendingCalendar(entries: List<LedgerEntry>, year: Int, month: Int) {
     val calendar = remember(year, month) { Calendar.getInstance().apply { set(year, month, 1, 0, 0, 0); set(Calendar.MILLISECOND, 0) } }
     val days = calendar.getActualMaximum(Calendar.DAY_OF_MONTH)
     val offset = (calendar.get(Calendar.DAY_OF_WEEK) + 5) % 7
@@ -745,11 +784,6 @@ private fun SpendingCalendar(entries: List<LedgerEntry>, year: Int, month: Int, 
     }
     val max = values.values.maxOrNull()?.takeIf { it > 0 } ?: 1.0
     Column {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onPrevious) { Icon(Icons.Default.ChevronLeft, "上个月") }
-            Text("${year}年${month + 1}月", Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.SemiBold)
-            IconButton(onNext) { Icon(Icons.Default.ChevronRight, "下个月") }
-        }
         Row(Modifier.fillMaxWidth()) { listOf("一", "二", "三", "四", "五", "六", "日").forEach { Text(it, Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary) } }
         Spacer(Modifier.height(6.dp))
         val cells = List(offset) { 0 } + (1..days).toList()
