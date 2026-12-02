@@ -32,6 +32,9 @@ jobs:
 
       - name: Test release publication
         run: python3 -m unittest discover -s tests -p 'test_release_publish.py' -v
+      - name: Test one-click push using local-only Git repositories
+        shell: pwsh
+        run: ./tests/push-and-release.tests.ps1
 
       - name: Check signing configuration
         shell: bash

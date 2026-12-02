@@ -8,6 +8,16 @@
 
 [下载最新 APK](https://github.com/3310043933/Bookkeeping/releases/latest/download/SimpleLedger.apk)
 
+### 双击自动提交、推送和发布
+
+双击项目根目录的 `自动推送.cmd` 即可。它会检查当前分支（仅允许 master/main）、合并冲突、待提交文件、远程连接及推送权限，然后自动提交当前源码修改并推送；如果代码已经提交过，则直接推送已有提交。提交说明默认使用更新时间，也可通过 `自动推送.cmd -Message "修复备份导出"` 指定。
+
+推送会触发本项目现有 GitHub Actions 自动测试、编译、固定签名并发布最新版 Release，不需要本地再手工创建 Release 或标签。成功后自动打开 Actions 页面。四项 `ANDROID_*` 签名 Secrets 仍需提前配置；推送成功与云端打包成功是两个阶段，最终以 Actions 绿色成功状态为准。
+
+没有新修改且远程已是同一提交时不会创建重复版本。存在敏感文件、合并冲突或远程分支领先时脚本停止，不会强制覆盖；提交失败不会继续推送，推送失败保留本地提交，再次双击可以重试。脚本自动提交项目中未被忽略的修改和新增源码，不会处理其他项目。入口保留执行结果供查看，不会自动关闭窗口。
+
+集成测试：`powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\push-and-release.tests.ps1`。测试仅操作自动创建的本地临时仓库，不访问真实 GitHub。CI 和发布工作流都会执行这些测试。
+
 在仓库 Settings → Secrets and variables → Actions 中创建以下四个 Repository secrets：
 
 | Secret 名称 | 应填写内容 |
